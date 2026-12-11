@@ -62,6 +62,7 @@
 
 // Function 1 registers.
 #define REG_WINDOW_DATA       (0x474u)
+#define REG_WINDOW_WRITE_ADDR (0x478u)
 #define REG_WINDOW_READ_ADDR  (0x47Cu)
 
 
@@ -219,14 +220,31 @@ u32 AR6K_readReg32(const u32 addr, u32 *const out)
 	return 0;
 }
 
-u32 AR6K_diagRead32(const u32 addr, u32 *const out)
+// The access is triggered by writing the least significant byte so it must be last.
+static u32 setWindowAddr(const u32 reg, const u32 addr)
 {
-	// The access is triggered by writing the least significant byte so it must be last.
 	for(u32 i = 4; i-- > 0;)
 	{
-		const u32 res = AR6K_write8(1, REG_WINDOW_READ_ADDR + i, addr>>(8 * i));
+		const u32 res = AR6K_write8(1, reg + i, addr>>(8 * i));
 		if(res != 0) return res;
 	}
 
-	return AR6K_readReg32(REG_WINDOW_DATA, out);
+	return 0;
+}
+
+u32 AR6K_diagRead32(const u32 addr, u32 *const out)
+{
+	const u32 res = setWindowAddr(REG_WINDOW_READ_ADDR, addr);
+	return (res != 0 ? res : AR6K_readReg32(REG_WINDOW_DATA, out));
+}
+
+u32 AR6K_diagWrite32(const u32 addr, const u32 val)
+{
+	for(u32 i = 0; i < 4; i++)
+	{
+		const u32 res = AR6K_write8(1, REG_WINDOW_DATA + i, val>>(8 * i));
+		if(res != 0) return res;
+	}
+
+	return setWindowAddr(REG_WINDOW_WRITE_ADDR, addr);
 }

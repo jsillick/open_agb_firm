@@ -21,7 +21,9 @@
 #include "types.h"
 #include "arm11/wifi/wifi_probe.h"
 #include "arm11/wifi/ar6k_boot.h"
+#include "arm11/wifi/ar6k_htc.h"
 #include "arm11/wifi/ar6k_sdio.h"
+#include "arm11/wifi/ar6k_wmi.h"
 #include "arm11/drivers/hid.h"
 #include "arm11/fmt.h"
 #include "drivers/gfx.h"
@@ -40,7 +42,7 @@
 #define CHIP_ID_AR6014  (0x0D000001u)
 
 
-static char g_log[2048];
+static char g_log[4096];
 static u32 g_logLen;
 alignas(32) static u8 g_block[AR6K_BLOCK_SIZE];
 
@@ -109,7 +111,28 @@ static u32 findManfid(const u32 cis, u32 *const out)
 	return AR6K_ERR_TIMEOUT;
 }
 
-// Boots the firmware and reads its first message (HTC ready).
+static void scan(void)
+{
+	static Ar6kAp aps[24];
+	u32 numAps = 24;
+	probeLog("Scan... ");
+	const bool ok = check(AR6K_wmiScan(aps, &numAps));
+	if(!ok) probeLog("  Last event %04X\n", AR6K_wmiGetLastEvent());
+
+	probeLog("  %lu networks (MHz, SNR, security)\n", numAps);
+	for(u32 i = 0; i < numAps; i++)
+	{
+		static const char *const security[4] = {"open", "WEP", "WPA", "WPA2"};
+		Ar6kAp *const ap = &aps[i];
+		for(char *c = ap->ssid; *c != '\0'; c++)
+			if(*c < 0x20 || *c > 0x7E) *c = '?';
+
+		probeLog("%u %2u %-4s %s\n", ap->channel, ap->snr, security[ap->security],
+		         (ap->ssid[0] != '\0' ? ap->ssid : "(hidden)"));
+	}
+}
+
+// Boots the firmware and scans for networks.
 static void bootFirmware(void)
 {
 	Ar6kBootInfo info;
@@ -119,24 +142,13 @@ static void bootFirmware(void)
 	probeLog("  Board data %08lX ver %08lX\n", info.boardData, info.boardVersion);
 	if(!booted) return;
 
-	// Header: Endpoint, flags, size (2), control (2). Then message ID (2), credits (2), credit size (2).
-	u32 msg[3];
-	probeLog("Wait for ready message... ");
-	for(u32 i = 0; i < 3; i++)
-	{
-		const u32 res = AR6K_mboxRead32(&msg[i]);
-		if(res != 0)
-		{
-			check(res);
-			return;
-		}
-	}
-	check(0);
-	probeLog("  %08lX %08lX %08lX\n", msg[0], msg[1], msg[2]);
+	probeLog("Connect services... ");
+	if(!check(AR6K_htcStart())) return;
 
-	const bool ready = (msg[0] & 0xFFu) == 0 && msg[1]>>16 == 1;
-	probeLog("  %s, %lu credits of %lu bytes\n", (ready ? "HTC ready" : "unexpected"),
-	         msg[2] & 0xFFFFu, msg[2]>>16);
+	probeLog("Start WMI... ");
+	const bool started = check(AR6K_wmiStart());
+	probeLog("  Last event %04X\n", AR6K_wmiGetLastEvent());
+	if(started) scan();
 }
 
 static void runProbe(void)

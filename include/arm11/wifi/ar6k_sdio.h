@@ -64,6 +64,7 @@ u32 AR6K_readReg32(const u32 addr, u32 *const out);
 
 // Chip internal memory/register access through the diagnostic window.
 u32 AR6K_diagRead32(const u32 addr, u32 *const out);
+u32 AR6K_diagWrite32(const u32 addr, const u32 val);
 
 #ifdef __cplusplus
 } // extern "C"
