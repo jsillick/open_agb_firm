@@ -19,6 +19,7 @@
 #include "oaf_error_codes.h"
 #include "fs.h"
 #include "arm11/open_agb_firm.h"
+#include "arm11/wifi/wifi_probe.h"
 #include "drivers/gfx.h"
 #include "arm11/drivers/mcu.h"
 #include "arm11/console.h"
@@ -35,6 +36,14 @@ int main(void)
 	changeBacklight(0); // Apply backlight config.
 	consoleInit(GFX_LCD_BOT, NULL);
 	//CODEC_init();
+
+#ifdef WIFI_PROBE
+	if(res == RES_OK)
+	{
+		wifiProbe();
+		consoleClear();
+	}
+#endif
 
 	if(res == RES_OK && (res = oafInitAndRun()) == RES_OK)
 	{

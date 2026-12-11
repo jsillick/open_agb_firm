@@ -19,7 +19,7 @@ include $(TOPDIR)/../libraries/libn3ds/libn3ds11.mk
 #---------------------------------------------------------------------------------
 #TARGET		:=	$(notdir $(CURDIR))
 BUILD		:=	build
-SOURCES		+=	../source ../source/arm11 ../libraries/inih
+SOURCES		+=	../source ../source/arm11 ../source/arm11/wifi ../libraries/inih
 DATA		:=
 INCLUDES	+=	../include ../libraries
 DEFINES		:=	-D__ARM11__ -D__3DS__ -DLIBN3DS_LEGACY=1 -DVERS_STRING=\"$(VERS_STRING)\" \
@@ -33,6 +33,11 @@ endif
 # Inject a fake button press pattern. Needs a clean build when changed.
 ifneq ($(strip $(REMOTE_INPUT_TEST)),)
 	DEFINES += -DREMOTE_INPUT_TEST
+endif
+
+# Run the WiFi bring-up test on boot. Needs a clean build when changed.
+ifneq ($(strip $(WIFI_PROBE)),)
+	DEFINES += -DWIFI_PROBE
 endif
 
 #---------------------------------------------------------------------------------
