@@ -20,11 +20,12 @@
 #include <string.h>
 #include "types.h"
 #include "arm11/wifi/wifi_probe.h"
+#include "arm11/wifi/ar6k_boot.h"
 #include "arm11/wifi/ar6k_sdio.h"
 #include "arm11/drivers/hid.h"
-#include "arm11/drivers/timer.h"
 #include "arm11/fmt.h"
 #include "drivers/gfx.h"
+#include "fs.h"
 #include "fsutil.h"
 
 
@@ -37,13 +38,6 @@
 #define REG_CHIP_ID     (0x40ECu) // Chip internal.
 #define CHIP_ID_AR6013  (0x0D000000u)
 #define CHIP_ID_AR6014  (0x0D000001u)
-
-// Function 1 registers.
-#define REG_MBOX0             (0x0FFu) // Last byte of the mailbox 0 window.
-#define REG_LOOKAHEAD_VALID   (0x405u)
-#define REG_BMI_CREDITS       (0x450u) // Reading decrements the counter.
-
-#define BMI_GET_TARGET_ID     (8u)
 
 
 static char g_log[2048];
@@ -115,64 +109,34 @@ static u32 findManfid(const u32 cis, u32 *const out)
 	return AR6K_ERR_TIMEOUT;
 }
 
-// Waits until the register is not 0 (after masking).
-static u32 waitReg(const u32 reg, const u8 mask)
+// Boots the firmware and reads its first message (HTC ready).
+static void bootFirmware(void)
 {
-	for(u32 tries = 500; tries > 0; tries--)
+	Ar6kBootInfo info;
+	probeLog("Boot firmware... ");
+	const bool booted = check(AR6K_bootFirmware("wifi_fw.bin", &info));
+	probeLog("  Step %lu, stub result %08lX\n", info.step, info.stubResult);
+	probeLog("  Board data %08lX ver %08lX\n", info.boardData, info.boardVersion);
+	if(!booted) return;
+
+	// Header: Endpoint, flags, size (2), control (2). Then message ID (2), credits (2), credit size (2).
+	u32 msg[3];
+	probeLog("Wait for ready message... ");
+	for(u32 i = 0; i < 3; i++)
 	{
-		u8 val;
-		const u32 res = AR6K_read8(1, reg, &val);
-		if(res != 0) return res;
-		if(val & mask) return 0;
-
-		TIMER_sleepMs(1);
+		const u32 res = AR6K_mboxRead32(&msg[i]);
+		if(res != 0)
+		{
+			check(res);
+			return;
+		}
 	}
+	check(0);
+	probeLog("  %08lX %08lX %08lX\n", msg[0], msg[1], msg[2]);
 
-	return AR6K_ERR_TIMEOUT;
-}
-
-static u32 mboxRead32(u32 *const out)
-{
-	// The bit means at least 4 bytes are available so only check once per word.
-	u32 res = waitReg(REG_LOOKAHEAD_VALID, 1);
-	if(res != 0) return res;
-
-	u32 val = 0;
-	for(u32 i = 0; i < 4; i++)
-	{
-		u8 tmp;
-		res = AR6K_read8(1, REG_MBOX0, &tmp);
-		if(res != 0) return res;
-		val |= (u32)tmp<<(8 * i);
-	}
-	*out = val;
-
-	return 0;
-}
-
-static u32 bmiGetTargetId(u32 *const version, u32 *const type)
-{
-	// The boot ROM grants a credit when it's ready for a command.
-	u32 res = waitReg(REG_BMI_CREDITS, 0xFF);
-	if(res != 0) return res;
-
-	for(u32 i = 0; i < 4; i++)
-	{
-		res = AR6K_write8(1, REG_MBOX0, (u8)(BMI_GET_TARGET_ID>>(8 * i)));
-		if(res != 0) return res;
-	}
-
-	*type = 0;
-	res = mboxRead32(version);
-	if(res != 0 || *version != 0xFFFFFFFFu) return res;
-
-	// Extended format: Size (including itself), version, type.
-	u32 size;
-	res = mboxRead32(&size);
-	if(res == 0) res = mboxRead32(version);
-	if(res == 0) res = mboxRead32(type);
-
-	return res;
+	const bool ready = (msg[0] & 0xFFu) == 0 && msg[1]>>16 == 1;
+	probeLog("  %s, %lu credits of %lu bytes\n", (ready ? "HTC ready" : "unexpected"),
+	         msg[2] & 0xFFFFu, msg[2]>>16);
 }
 
 static void runProbe(void)
@@ -221,7 +185,7 @@ static void runProbe(void)
 
 	u32 version, type;
 	probeLog("Ask boot ROM for version... ");
-	if(check(bmiGetTargetId(&version, &type)))
+	if(check(AR6K_bmiGetTargetId(&version, &type)))
 		probeLog("  Version %08lX type %lX\n", version, type);
 
 	// Data transfers. Compare with single byte reads which don't use the data lines.
@@ -237,6 +201,8 @@ static void runProbe(void)
 		if(AR6K_read8(0, cis + i, &val) != 0 || val != g_block[i]) bad++;
 	}
 	probeLog("  %lu of %u bytes wrong\n", bad, AR6K_BLOCK_SIZE);
+
+	bootFirmware();
 }
 
 void wifiProbe(void)
@@ -249,6 +215,7 @@ void wifiProbe(void)
 	AR6K_powerOff();
 	probeLog("\nDone.\n");
 
+	fUnlink("wifi_probe.txt"); // fsQuickWrite() doesn't truncate existing files.
 	const Result res = fsQuickWrite("wifi_probe.txt", g_log, g_logLen);
 	ee_printf("Log file: %s\n\nPress A to continue.\n", (res == RES_OK ? "wifi_probe.txt" : "write failed!"));
 
