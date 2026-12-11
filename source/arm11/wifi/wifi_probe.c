@@ -24,6 +24,7 @@
 #include "arm11/wifi/ar6k_htc.h"
 #include "arm11/wifi/ar6k_sdio.h"
 #include "arm11/wifi/ar6k_wmi.h"
+#include "arm11/wifi/wifi.h"
 #include "arm11/drivers/hid.h"
 #include "arm11/fmt.h"
 #include "drivers/gfx.h"
@@ -111,28 +112,51 @@ static u32 findManfid(const u32 cis, u32 *const out)
 	return AR6K_ERR_TIMEOUT;
 }
 
-static void scan(void)
+// Counts received packets to see if decryption works and if we stay connected.
+static void listen(void)
 {
-	static Ar6kAp aps[24];
-	u32 numAps = 24;
-	probeLog("Scan... ");
-	const bool ok = check(AR6K_wmiScan(aps, &numAps));
-	if(!ok) probeLog("  Last event %04X\n", AR6K_wmiGetLastEvent());
-
-	probeLog("  %lu networks (MHz, SNR, security)\n", numAps);
-	for(u32 i = 0; i < numAps; i++)
+	u32 arp = 0, ipv4 = 0, ipv6 = 0, other = 0, waited = 0;
+	u32 res = 0;
+	probeLog("Listen for 10 seconds... ");
+	for(u32 packets = 0; packets < 2000 && waited < 10000; packets++)
 	{
-		static const char *const security[4] = {"open", "WEP", "WPA", "WPA2"};
-		Ar6kAp *const ap = &aps[i];
-		for(char *c = ap->ssid; *c != '\0'; c++)
-			if(*c < 0x20 || *c > 0x7E) *c = '?';
+		Ar6kEthPacket packet;
+		res = wifiReceive(&packet, 100);
+		if(res == AR6K_ERR_TIMEOUT)
+		{
+			waited += 100;
+			res = 0;
+			continue;
+		}
+		if(res != 0) break;
+		if(packet.kind != AR6K_PACKET_DATA) continue;
 
-		probeLog("%u %2u %-4s %s\n", ap->channel, ap->snr, security[ap->security],
-		         (ap->ssid[0] != '\0' ? ap->ssid : "(hidden)"));
+		if(packet.type == 0x0806)      arp++;
+		else if(packet.type == 0x0800) ipv4++;
+		else if(packet.type == 0x86DD) ipv6++;
+		else                           other++;
 	}
+	check(res);
+	probeLog("  ARP %lu, IPv4 %lu, IPv6 %lu, other %lu\n", arp, ipv4, ipv6, other);
 }
 
-// Boots the firmware and scans for networks.
+static void join(void)
+{
+	probeLog("Join network... ");
+	const bool ok = check(wifiConnect());
+	const WifiStatus *const status = wifiGetStatus();
+	probeLog("  Step %u, %u MHz, SNR %u, RSN %u\n", status->step, status->channel, status->snr, status->sentRsnFound);
+
+	if(ok) listen();
+	else if(status->step == WIFI_STEP_CONFIG) probeLog("  Check wifi.ini\n");
+	else if(status->step == WIFI_STEP_MSG3)   probeLog("  Wrong password?\n");
+
+	probeLog("  Disconnect %04lX, rejected cmd %lX\n", status->disconnectReason, status->rejectedCmd);
+	probeLog("  Last event %04X\n", AR6K_wmiGetLastEvent());
+	AR6K_wmiDisconnect();
+}
+
+// Boots the firmware and joins the network from wifi.ini.
 static void bootFirmware(void)
 {
 	Ar6kBootInfo info;
@@ -148,7 +172,7 @@ static void bootFirmware(void)
 	probeLog("Start WMI... ");
 	const bool started = check(AR6K_wmiStart());
 	probeLog("  Last event %04X\n", AR6K_wmiGetLastEvent());
-	if(started) scan();
+	if(started) join();
 }
 
 static void runProbe(void)

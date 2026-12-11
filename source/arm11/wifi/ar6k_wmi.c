@@ -27,12 +27,21 @@
 
 
 // Commands.
+#define CMD_CONNECT             (0x0001u)
+#define CMD_DISCONNECT          (0x0003u)
+#define CMD_SYNCHRONIZE         (0x0004u)
+#define CMD_CREATE_PSTREAM      (0x0005u)
 #define CMD_START_SCAN          (0x0007u)
 #define CMD_SET_SCAN_PARAMS     (0x0008u)
 #define CMD_SET_BSS_FILTER      (0x0009u)
+#define CMD_SET_DISC_TIMEOUT    (0x000Du)
 #define CMD_GET_CHANNEL_LIST    (0x000Eu) // Also the ID of the response.
 #define CMD_SET_CHANNEL_PARAMS  (0x0011u)
+#define CMD_SET_POWER_MODE      (0x0012u)
+#define CMD_ADD_CIPHER_KEY      (0x0016u)
 #define CMD_EXTENSION           (0x002Eu)
+#define CMD_SET_KEEPALIVE       (0x003Du)
+#define CMD_SET_WSC_STATUS      (0x0041u)
 #define CMD_SET_HEARTBEAT       (0x0047u)
 
 // Extension commands.
@@ -40,12 +49,26 @@
 
 // Events.
 #define EVENT_READY             (0x1001u)
+#define EVENT_CONNECT           (0x1002u)
+#define EVENT_DISCONNECT        (0x1003u)
 #define EVENT_BSS_INFO          (0x1004u)
+#define EVENT_CMD_ERROR         (0x1005u)
 #define EVENT_REG_DOMAIN        (0x1006u)
 #define EVENT_SCAN_COMPLETE     (0x100Au)
 
 #define BSS_FILTER_NONE         (0u)
 #define BSS_FILTER_ALL          (1u)
+#define BSS_FILTER_CURRENT      (4u)
+
+#define POWER_MODE_MAX_PERF     (2u)
+
+#define KEY_USAGE_PAIRWISE      (0u)
+#define KEY_USAGE_GROUP         (1u)
+
+// Data packet types.
+#define DATA_INFO_NORMAL        (0u)
+#define DATA_INFO_SYNC          (2u)
+#define DATA_INFO_PRIORITY(p)   ((p)<<2)
 
 #define MAX_CHANNELS            (32u)
 #define LISTEN_TIME_MS          (120u) // Most APs send a beacon every ~102 ms.
@@ -112,11 +135,97 @@ typedef struct
 } StartScan;
 static_assert(sizeof(StartScan) == 20, "Error: StartScan has the wrong size!");
 
+typedef struct
+{
+	u8 networkType;      // 1 = infrastructure.
+	u8 dot11AuthMode;    // 1 = open.
+	u8 authMode;         // 5 = WPA2-PSK.
+	u8 pairwiseCipher;
+	u8 pairwiseKeySize;  // 0 = default.
+	u8 groupCipher;
+	u8 groupKeySize;
+	u8 ssidSize;
+	char ssid[32];
+	u16 channel;
+	u8 bssid[6];
+	u32 flags;
+} Connect;
+static_assert(sizeof(Connect) == 52, "Error: Connect has the wrong size!");
+
+typedef struct
+{
+	u32 minServiceInterval;
+	u32 maxServiceInterval;
+	u32 inactivityInterval;
+	u32 suspensionInterval;
+	u32 serviceStartTime;
+	u32 minDataRate;
+	u32 meanDataRate;
+	u32 peakDataRate;
+	u32 maxBurstSize;
+	u32 delayBound;
+	u32 minPhyRate;
+	u32 surplusBandwidth;
+	u32 mediumTime;
+	u16 nominalSize;
+	u16 maxSize;
+	u8 trafficClass;     // 0 = best effort.
+	u8 direction;        // 2 = both.
+	u8 rxQueue;
+	u8 trafficType;
+	u8 powerSave;
+	u8 streamId;
+	u8 userPriority;
+} __attribute__((packed)) CreatePstream;
+static_assert(sizeof(CreatePstream) == 63, "Error: CreatePstream has the wrong size!");
+
+typedef struct
+{
+	u8 index;
+	u8 cipher;
+	u8 usage;
+	u8 keySize;
+	u8 rsc[8];
+	u8 key[32];
+	u8 flags;            // Bit 0 and 1: Initialize the send and receive packet numbers.
+	u8 mac[6];           // Not in DSiWifi. The AR6014 firmware wants this bigger size.
+} AddKey;
+static_assert(sizeof(AddKey) == 51, "Error: AddKey has the wrong size!");
+
+typedef struct
+{
+	u16 channel;
+	u8 bssid[6];
+	u16 listenInterval;
+	u16 beaconInterval;
+	u32 networkType;
+	u8 beaconIeSize;
+	u8 requestSize;
+	u8 responseSize;
+	u8 data[];           // Elements of the beacon, association request and response.
+} __attribute__((packed)) ConnectEvent;
+static_assert(sizeof(ConnectEvent) == 19, "Error: ConnectEvent has the wrong size!");
+
+typedef struct
+{
+	s8 rssi;             // Receive only.
+	u8 info;
+	u8 dst[6];
+	u8 src[6];
+	u8 size[2];          // Big endian. Everything after this.
+	u8 snap[6];
+	u8 type[2];          // Big endian.
+	u8 data[];
+} DataHeader;
+static_assert(sizeof(DataHeader) == 24, "Error: DataHeader has the wrong size!");
+
 #define TRY(expr)  do {const u32 tryRes = (expr); if(tryRes != 0) return tryRes;} while(0)
 
 
 static u8 g_mac[6] = {0};
 static u16 g_lastEvent = 0;
+
+static const u8 g_snapHeader[6] = {0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00};
 
 
 
@@ -221,6 +330,7 @@ static void parseBssInfo(const u8 *const data, const u32 size, Ar6kAp *const ap)
 		else if(ie[0] == IE_RSN)
 		{
 			ap->security = AR6K_SEC_WPA2;
+			if(ieSize + 2 <= sizeof(ap->rsnIe)) memcpy(ap->rsnIe, ie, ieSize + 2);
 		}
 		else if(ie[0] == IE_VENDOR && ieSize >= 4 && memcmp(ieData, wpaId, 4) == 0 && ap->security != AR6K_SEC_WPA2)
 		{
@@ -244,16 +354,35 @@ static void addAp(Ar6kAp *const aps, const u32 maxAps, u32 *const numAps, const 
 		}
 	}
 
-	if(*numAps < maxAps) aps[(*numAps)++] = *ap;
+	if(*numAps < maxAps)
+	{
+		aps[(*numAps)++] = *ap;
+		return;
+	}
+
+	// Full. Replace the weakest.
+	u32 weakest = 0;
+	for(u32 i = 1; i < maxAps; i++)
+		if(aps[i].snr < aps[weakest].snr) weakest = i;
+	if(ap->snr > aps[weakest].snr) aps[weakest] = *ap;
+}
+
+static u32 setScanParams(const u16 activeTime, const u16 passiveTime, const u8 flags)
+{
+	const ScanParams params = {0xFFFF, 0xFFFF, 0xFFFF, activeTime, passiveTime, 3, flags, 0, 0, 0};
+	return sendCmd(CMD_SET_SCAN_PARAMS, &params, sizeof(params));
+}
+
+static u32 setChannel(const u16 channel)
+{
+	const ChannelParams params = {0, 0, 3, 1, channel};
+	return sendCmd(CMD_SET_CHANNEL_PARAMS, &params, sizeof(params));
 }
 
 static u32 scanChannel(const u16 channel, Ar6kAp *const aps, const u32 maxAps, u32 *const numAps)
 {
-	const ChannelParams channelParams = {0, 0, 3, 1, channel};
-	TRY(sendCmd(CMD_SET_CHANNEL_PARAMS, &channelParams, sizeof(channelParams)));
-
-	const ScanParams scanParams = {0xFFFF, 0xFFFF, 0xFFFF, 20, LISTEN_TIME_MS, 3, 1, 0, 0, 0};
-	TRY(sendCmd(CMD_SET_SCAN_PARAMS, &scanParams, sizeof(scanParams)));
+	TRY(setChannel(channel));
+	TRY(setScanParams(20, LISTEN_TIME_MS, 1));
 
 	// The filter is reset after each scan.
 	TRY(setBssFilter(BSS_FILTER_ALL));
@@ -300,4 +429,158 @@ u32 AR6K_wmiScan(Ar6kAp *const aps, u32 *const numAps)
 	for(u32 i = 0; i < numChannels; i++) TRY(scanChannel(channels[i], aps, maxAps, numAps));
 
 	return setBssFilter(BSS_FILTER_NONE);
+}
+
+static u32 sendCmd8(const u16 id, const u8 val)
+{
+	return sendCmd(id, &val, 1);
+}
+
+u32 AR6K_wmiConnect(const Ar6kAp *const ap)
+{
+	const RsnInfo rsn = wpaParseRsn(ap->rsnIe);
+	if(!rsn.usable) return AR6K_ERR_PROTOCOL;
+
+	TRY(setBssFilter(BSS_FILTER_CURRENT));
+	TRY(setScanParams(200, 200, 5)); // Active scan on connect.
+	TRY(setChannel(ap->channel));
+	TRY(sendCmd8(CMD_SET_POWER_MODE, POWER_MODE_MAX_PERF));
+
+	const CreatePstream stream = {20, 20, 9999999, 0xFFFFFFFFu, 0, 83200, 83200, 83200, 0, 0, 6000000, 8192, 0,
+	                              0x80D0, 0x0D0, 0, 2, 0xFF, 1, 0, 5, 0};
+	TRY(sendCmd(CMD_CREATE_PSTREAM, &stream, sizeof(stream)));
+	TRY(sendCmd8(CMD_SET_WSC_STATUS, 0));
+	TRY(sendCmd8(CMD_SET_DISC_TIMEOUT, 5));
+	TRY(sendCmd8(CMD_SET_KEEPALIVE, 0));
+
+	Connect params = {1, 1, 5, WPA_CIPHER_AES, 0, rsn.groupCipher, 0, strlen(ap->ssid), {0}, ap->channel, {0}, 0};
+	memcpy(params.ssid, ap->ssid, params.ssidSize);
+	memcpy(params.bssid, ap->bssid, 6);
+	return sendCmd(CMD_CONNECT, &params, sizeof(params));
+}
+
+u32 AR6K_wmiDisconnect(void)
+{
+	return sendCmd(CMD_DISCONNECT, NULL, 0);
+}
+
+// Returns the RSN element from the association request. The AP compares it with the one in the key exchange.
+static const u8* findSentRsn(const ConnectEvent *const event, const u32 size)
+{
+	const u32 start = event->beaconIeSize + 4u; // Skip capabilities and listen interval.
+	const u32 end   = event->beaconIeSize + event->requestSize;
+	if(sizeof(ConnectEvent) + end > size) return NULL;
+
+	u32 pos = start;
+	while(pos + 2 <= end)
+	{
+		const u8 *const ie = &event->data[pos];
+		if(ie[1] > end - pos - 2) break;
+		if(ie[0] == IE_RSN && ie[1] + 2u <= WPA_MAX_IE_SIZE) return ie;
+		pos += 2u + ie[1];
+	}
+
+	return NULL;
+}
+
+static void parseEvent(const u8 *const data, const u32 size, Ar6kEthPacket *const out)
+{
+	const u16 id = *(const u16*)data;
+	const u8 *const params = data + 2;
+	const u32 paramsSize = size - 2;
+	g_lastEvent = id;
+
+	if(id == EVENT_CONNECT && paramsSize >= sizeof(ConnectEvent))
+	{
+		out->kind = AR6K_PACKET_CONNECTED;
+		out->data = findSentRsn((const ConnectEvent*)params, paramsSize);
+	}
+	else if(id == EVENT_DISCONNECT && paramsSize >= 9)
+	{
+		// Protocol reason (2), BSSID (6), reason.
+		out->kind = AR6K_PACKET_DISCONNECTED;
+		out->type = (u32)params[8]<<8 | params[0];
+	}
+	else if(id == EVENT_CMD_ERROR && paramsSize >= 2)
+	{
+		out->kind = AR6K_PACKET_ERROR;
+		out->type = *(const u16*)params;
+	}
+}
+
+u32 AR6K_wmiReceive(Ar6kEthPacket *const packet, const u32 timeoutMs)
+{
+	Ar6kPacket raw;
+	TRY(AR6K_htcReceive(&raw, timeoutMs));
+
+	memset(packet, 0, sizeof(Ar6kEthPacket));
+	if(raw.endpoint == AR6K_htcGetEndpoint(AR6K_SVC_WMI))
+	{
+		if(raw.size >= 2) parseEvent(raw.data, raw.size, packet);
+		return 0;
+	}
+
+	const DataHeader *const header = (const DataHeader*)raw.data;
+	if(raw.endpoint == 0 || raw.size < sizeof(DataHeader) || (header->info & 3u) != DATA_INFO_NORMAL ||
+	   memcmp(header->snap, g_snapHeader, sizeof(g_snapHeader)) != 0) return 0;
+
+	packet->kind = AR6K_PACKET_DATA;
+	packet->type = (u32)header->type[0]<<8 | header->type[1];
+	memcpy(packet->dst, header->dst, 6);
+	memcpy(packet->src, header->src, 6);
+	packet->data = header->data;
+	packet->size = raw.size - sizeof(DataHeader);
+
+	return 0;
+}
+
+u32 AR6K_wmiSend(const u8 dst[6], const u16 type, const void *const data, const u32 size)
+{
+	DataHeader header;
+	header.rssi = 0;
+	// The highest priority like DSiWifi does for the key exchange.
+	header.info = DATA_INFO_NORMAL | DATA_INFO_PRIORITY(type == 0x888E ? 7u : 0u);
+	memcpy(header.dst, dst, 6);
+	memcpy(header.src, g_mac, 6);
+	const u32 fullSize = sizeof(header.snap) + sizeof(header.type) + size;
+	header.size[0] = fullSize>>8;
+	header.size[1] = fullSize;
+	memcpy(header.snap, g_snapHeader, sizeof(g_snapHeader));
+	header.type[0] = type>>8;
+	header.type[1] = type;
+
+	return AR6K_htcSend(AR6K_htcGetEndpoint(AR6K_SVC_BE), &header, sizeof(header), data, size);
+}
+
+u32 AR6K_wmiSync(void)
+{
+	// The firmware waits until it gets the marker on all endpoints in the bit mask.
+	TRY(sendCmd8(CMD_SYNCHRONIZE, 1u<<0)); // Best effort.
+	const u8 marker[2] = {0, DATA_INFO_SYNC};
+	return AR6K_htcSend(AR6K_htcGetEndpoint(AR6K_SVC_BE), marker, sizeof(marker), NULL, 0);
+}
+
+u32 AR6K_wmiSetPairwiseKey(const u8 key[16])
+{
+	AddKey params = {0, WPA_CIPHER_AES, KEY_USAGE_PAIRWISE, 16, {0}, {0}, 3, {0}};
+	memcpy(params.key, key, 16);
+	return sendCmd(CMD_ADD_CIPHER_KEY, &params, sizeof(params));
+}
+
+u32 AR6K_wmiSetGroupKey(const u8 index, const u8 *const key, const u8 keySize, const u8 rsc[8])
+{
+	AddKey params = {index, WPA_CIPHER_AES, KEY_USAGE_GROUP, keySize, {0}, {0}, 3, {0}};
+	if(keySize > sizeof(params.key)) return AR6K_ERR_PROTOCOL;
+
+	memcpy(params.rsc, rsc, 8);
+	memcpy(params.key, key, keySize);
+	if(keySize == 32)
+	{
+		// The chip wants the 2 signature keys of TKIP in the opposite order.
+		params.cipher = WPA_CIPHER_TKIP;
+		memcpy(&params.key[16], &key[24], 8);
+		memcpy(&params.key[24], &key[16], 8);
+	}
+
+	return sendCmd(CMD_ADD_CIPHER_KEY, &params, sizeof(params));
 }
