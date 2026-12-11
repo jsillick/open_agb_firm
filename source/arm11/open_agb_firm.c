@@ -32,6 +32,7 @@
 #include "arm11/config.h"
 #include "arm11/save_type.h"
 #include "arm11/patch.h"
+#include "arm11/remote_input.h"
 #include "arm11/drivers/codec.h"
 #include "drivers/lgy_common.h"
 #include "arm11/oaf_video.h"
@@ -41,6 +42,7 @@
 
 
 static KHandle g_frameReadyEvent = 0;
+static u16 g_mappedButtons = 0; // GBA buttons with a custom mapping. Always overridden.
 
 
 
@@ -336,6 +338,7 @@ Result oafInitAndRun(void)
 				u16 overrides = 0;
 				for(unsigned i = 0; i < 10; i++)
 					if(maps[i] != 0) overrides |= 1u<<i;
+				g_mappedButtons = overrides;
 				LGY11_selectInput(overrides);
 
 				// Sync LgyCap start with LCD VBlank.
@@ -361,7 +364,13 @@ void oafUpdate(void)
 		if((kHeld & maps[i]) != 0)
 			pressed |= 1u<<i;
 	}
-	LGY11_setInputState(pressed);
+
+	// Unmapped buttons are read directly by the GBA hardware unless selected.
+	// Keep their override value at pressed and only select them while they are
+	// remotely pressed. This way physical buttons continue to work.
+	const u16 remote = remoteInputGetPressed();
+	LGY11_setInputState(pressed | remote | (~g_mappedButtons & 0x3FFu));
+	LGY11_selectInput(g_mappedButtons | remote);
 
 	CODEC_runHeadphoneDetection();
 	updateBacklight();

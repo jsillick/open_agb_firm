@@ -30,6 +30,11 @@ ifneq ($(strip $(NO_DEBUG)),)
 	DEFINES += -DNDEBUG
 endif
 
+# Inject a fake button press pattern. Needs a clean build when changed.
+ifneq ($(strip $(REMOTE_INPUT_TEST)),)
+	DEFINES += -DREMOTE_INPUT_TEST
+endif
+
 #---------------------------------------------------------------------------------
 # options for code generation
 #---------------------------------------------------------------------------------
