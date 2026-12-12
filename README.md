@@ -8,6 +8,7 @@ open_agb_firm is also a complete and better alternative to GBA VC injects (AGB_F
 * User configuration, such as gamma settings
 * Button remapping
 * Border support for 1:1 scaling mode
+* [Remote input](#remote-input) over WiFi
 * Gamma correction to fix the washed out look of games
 * Color correction to mimic the look of the GBA/DS phat LCD
 * And more to come!
@@ -192,6 +193,56 @@ Options for advanced users. No pun intended.
 
 `string defaultSave` - Save type default when save type is not in `gba_db.bin` and cannot be autodetected. Same options as for `saveType` above except `auto` is not supported.
 * Default: `sram_256k`
+
+## Remote input
+open_agb_firm can receive button presses over WiFi from apps made for the InputRedirection feature of Luma3DS, for example [InputRedirectionClient-Qt](https://github.com/TuxSH/InputRedirectionClient-Qt). The buttons of the console continue to work at the same time.
+
+**Anyone on your network can control the game and turn off the console while this is active.** There is no password because the apps don't support it. Only use it in networks you trust.
+
+### Requirements
+* A 2.4 GHz network with WPA2 (AES) and a password. Open, WEP, WPA3-only and enterprise networks don't work.
+* This was only tested on a New 2DS XL. Other models may not work.
+
+### WiFi firmware
+The WiFi chip needs firmware made by Nintendo which we can't distribute, so you have to dump it from your own console. This only has to be done once. You need [GodMode9](https://github.com/d0k3/GodMode9), Python 3 and a copy of this repository.
+1. In GodMode9 go to `[1:] SYSNAND CTRNAND` -> `title` -> `00040130` -> `00002d02` -> `content`.
+2. Select the `.app` file, then `NCCH image options...` -> `Extract .code`. The file is saved in `/gm9/out` on the SD card.
+3. Copy the file to your PC and run `python3 tools/wifi-fw/extract.py 0004013000002D02.dec.code`. Adjust the file name if yours is different.
+4. Copy the created `wifi_fw.bin` to `/3ds/open_agb_firm` on the SD card.
+
+This only reads from the NAND. Don't share the dumped files.
+
+### Network settings
+Create `/3ds/open_agb_firm/wifi.ini` with the name and password of your network:
+```
+[wifi]
+ssid=My Network
+password=MyPassword
+```
+* Upper and lower case matter.
+* Don't use quotes. Spaces and special characters work as they are, except for spaces at the start or end.
+* The password is stored unencrypted. Remember this when sharing your SD card.
+
+Delete or rename this file to turn remote input off.
+
+### Usage
+1. Launch a game. open_agb_firm connects to the network first, which takes a few seconds, and then shows its IP address.
+2. Enter this IP address in the app on your PC or phone.
+
+The app can use all GBA buttons and the power button, which turns off the console like the real one. It can't turn it on. Circle-Pad, touchscreen, X, Y and HOME are ignored. Remote input doesn't work in the file browser and is not affected by the button mappings in `config.ini`.
+
+### Troubleshooting
+If connecting fails, the game starts without remote input and the reason is saved in `/3ds/open_agb_firm/wifi_log.txt`. If the connection is lost while playing, restart the game to connect again.
+
+| Step | Error | Meaning |
+|------|-------|---------|
+| 1 | 8 | `wifi.ini` has a missing or invalid name or password. |
+| 2 | 9 | Network not found. Check the name and that it uses 2.4 GHz. |
+| 2 | A | The network doesn't support WPA2 with AES or requires WPA3 features. |
+| 3, 4 | any | The router refused the connection or didn't answer. |
+| 5 | any | Most likely a wrong password. |
+| 11 | 5 | `wifi_fw.bin` is missing or invalid. |
+| 20 | any | Connected but didn't get an IP address. Check if DHCP is enabled in the router. |
 
 ## Patches
 open_agb_firm supports automatically applying IPS and UPS patches. To use a patch, rename the patch file to match the ROM file name (without the extension).
