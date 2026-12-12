@@ -23,23 +23,29 @@
 #include "arm11/wifi/ar6k_htc.h"
 #include "arm11/wifi/ar6k_sdio.h"
 #include "arm11/wifi/ar6k_wmi.h"
+#include "arm11/wifi/input_redirection.h"
+#include "arm11/wifi/net.h"
 #include "arm11/wifi/wifi_config.h"
 #include "arm11/wifi/wpa.h"
 #include "arm11/wifi/wpa_crypto.h"
 #include "arm11/drivers/timer.h"
 #include "drivers/prng.h"
+#include "fs.h"
 #include "fsutil.h"
 
 
 #define ETH_TYPE_EAPOL  (0x888Eu)
 #define MAX_APS         (24u)
 #define TIMEOUT_MS      (10000u)
+#define MAX_PACKETS     (4u) // Per update. Limits the time we spend per frame.
 
 #define TRY(expr)  do {const u32 tryRes = (expr); if(tryRes != 0) return tryRes;} while(0)
 
 
 static Wpa g_wpa = {0};
 static WifiStatus g_status = {0};
+static bool g_running = false;
+static u32 g_sendError = 0;
 
 
 
@@ -130,7 +136,8 @@ static u32 handleEapol(const Ar6kEthPacket *const packet)
 			TRY(AR6K_wmiSetGroupKey(g_wpa.groupKeyIndex, g_wpa.groupKey, g_wpa.groupKeySize, g_wpa.groupKeyRsc));
 		TRY(AR6K_wmiSync());
 	}
-	g_status.step = WIFI_STEP_CONNECTED;
+	// The AP may repeat the last message later.
+	if(g_status.step < WIFI_STEP_CONNECTED) g_status.step = WIFI_STEP_CONNECTED;
 
 	return 0;
 }
@@ -212,7 +219,143 @@ u32 wifiConnect(void)
 	return AR6K_ERR_TIMEOUT;
 }
 
+void wifiDisconnect(void)
+{
+	if(AR6K_wmiDisconnect() != 0) return;
+
+	// The chip needs some time to send it. Skip everything received before the confirmation.
+	u32 waited = 0;
+	for(u32 packets = 0; packets < 100 && waited < 300; packets++)
+	{
+		Ar6kEthPacket packet;
+		const u32 res = AR6K_wmiReceive(&packet, 10);
+		if(res == AR6K_ERR_TIMEOUT) waited += 10;
+		else if(res != 0 || packet.kind == AR6K_PACKET_DISCONNECTED) break;
+	}
+	TIMER_sleepMs(20);
+}
+
 const WifiStatus* wifiGetStatus(void)
 {
 	return &g_status;
+}
+
+static void turnOff(void)
+{
+	g_running = false;
+	inputRedirectionReset(); // Prevents stuck buttons.
+	AR6K_powerOff();
+}
+
+bool wifiIsConfigured(void)
+{
+	FILINFO info;
+	return fStat("wifi.ini", &info) == RES_OK;
+}
+
+static void netSend(const u8 dst[6], const u16 type, const void *const data, const u32 size)
+{
+	const u32 res = AR6K_wmiSend(dst, type, data, size);
+	if(res != 0) g_sendError = res;
+}
+
+static void netUdp(const u16 port, const u8 *const data, const u32 size)
+{
+	if(port == INPUT_REDIRECTION_PORT) inputRedirectionHandle(data, size);
+}
+
+u32 wifiStartNetwork(void)
+{
+	g_status.step = WIFI_STEP_IP;
+	g_running   = true;
+	g_sendError = 0;
+	inputRedirectionReset();
+	netInit(AR6K_wmiGetMac(), PRNG_GetRand0(), netSend, netUdp);
+
+	for(u32 waited = 0; waited < TIMEOUT_MS; waited += 10)
+	{
+		TRY(wifiUpdate(10));
+		if(netGetIp() != NULL) return 0;
+		TIMER_sleepMs(10);
+	}
+
+	return AR6K_ERR_TIMEOUT;
+}
+
+static u32 startAll(void)
+{
+	// Don't report the state of the last connection.
+	memset(&g_status, 0, sizeof(g_status));
+	g_status.step = WIFI_STEP_POWER;
+	AR6K_powerOn();
+	TRY(AR6K_sdioInit(NULL));
+	TRY(AR6K_sdioEnableFunc1());
+	TRY(AR6K_sdioSetupBus());
+
+	g_status.step = WIFI_STEP_FIRMWARE;
+	Ar6kBootInfo info;
+	const u32 res = AR6K_bootFirmware("wifi_fw.bin", &info);
+	g_status.bootStep = info.step;
+	TRY(res);
+
+	g_status.step = WIFI_STEP_SERVICES;
+	TRY(AR6K_htcStart());
+	g_status.step = WIFI_STEP_WMI;
+	TRY(AR6K_wmiStart());
+	TRY(wifiConnect());
+	return wifiStartNetwork();
+}
+
+u32 wifiStart(void)
+{
+	const u32 res = startAll();
+	if(res != 0)
+	{
+		// Nothing to disconnect if the chip didn't start or wifiUpdate() already turned it off.
+		const WifiStep step = g_status.step;
+		const bool joining = step >= WIFI_STEP_CONNECT && step <= WIFI_STEP_CONNECTED;
+		if(g_running || (joining && res != WIFI_ERR_DISCONNECTED)) wifiDisconnect();
+		turnOff();
+	}
+
+	return res;
+}
+
+u32 wifiUpdate(const u32 ms)
+{
+	if(!g_running) return 0;
+
+	u32 res = 0;
+	for(u32 i = 0; i < MAX_PACKETS; i++)
+	{
+		Ar6kEthPacket packet;
+		res = wifiReceive(&packet, 0);
+		if(res != 0) break;
+
+		if(packet.kind == AR6K_PACKET_DATA) netHandle(packet.src, packet.type, packet.data, packet.size);
+	}
+	if(res == AR6K_ERR_TIMEOUT) res = 0; // No more packets.
+
+	if(res == 0)
+	{
+		netTick(ms);
+		inputRedirectionTick(ms);
+		res = g_sendError;
+	}
+	if(res != 0) turnOff(); // Don't wait for a broken connection.
+
+	return res;
+}
+
+void wifiStop(void)
+{
+	if(!g_running) return;
+
+	wifiDisconnect();
+	turnOff();
+}
+
+const u8* wifiGetIp(void)
+{
+	return (g_running ? netGetIp() : NULL);
 }

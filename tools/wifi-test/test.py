@@ -36,7 +36,7 @@ class RsnInfo(ctypes.Structure):
 
 def build(directory):
     out = os.path.join(directory, "wifi.so")
-    files = [os.path.join(ROOT, "source/arm11/wifi", f) for f in ("wpa_crypto.c", "wpa.c", "wifi_config.c")]
+    files = [os.path.join(ROOT, "source/arm11/wifi", f) for f in ("wpa_crypto.c", "wpa.c", "wifi_config.c", "net.c", "input_redirection.c")]
     subprocess.run(["gcc", "-std=gnu17", "-Wall", "-Wextra", "-Werror", "-g", "-shared", "-fPIC",
                     "-fsanitize=undefined", "-fno-sanitize-recover=all",
                     "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "host"),
@@ -45,6 +45,8 @@ def build(directory):
     lib.aesUnwrap.restype = ctypes.c_bool
     lib.wifiParseConfig.restype = ctypes.c_bool
     lib.wpaParseRsn.restype = RsnInfo
+    lib.netGetIp.restype = ctypes.POINTER(ctypes.c_uint8)
+    lib.inputRedirectionGetPressed.restype = ctypes.c_uint16
     return lib
 
 
@@ -252,6 +254,204 @@ def test_config(lib):
         assert not parse(bad)[0]
 
 
+def checksum(data):
+    if len(data) % 2:
+        data += b"\0"
+    total = sum(struct.unpack(f">{len(data) // 2}H", data))
+    while total >> 16:
+        total = (total & 0xFFFF) + (total >> 16)
+    return ~total & 0xFFFF
+
+
+def make_ip(src, dst, proto, data, options=b"", fragment=0):
+    head = struct.pack(">BBHHHBBH", 0x45 + len(options) // 4, 0, 20 + len(options) + len(data), 1, fragment, 64, proto, 0)
+    head += src + dst + options
+    return head[:10] + struct.pack(">H", checksum(head)) + head[12:] + data
+
+
+def make_udp(src, dst, sport, dport, data, **kwargs):
+    udp = struct.pack(">HHHH", sport, dport, 8 + len(data), 0) + data
+    sum_ = checksum(src + dst + struct.pack(">HH", 17, len(udp)) + udp) or 0xFFFF
+    return make_ip(src, dst, 17, udp[:6] + struct.pack(">H", sum_) + udp[8:], **kwargs)
+
+
+def parse_ip(data):
+    assert data[0] == 0x45 and checksum(data[:20]) == 0 and struct.unpack(">H", data[2:4])[0] == len(data)
+    return data[12:16], data[16:20], data[9], data[20:]
+
+
+class Net:
+    BROADCAST = b"\xFF" * 6
+
+    def __init__(self, lib):
+        self.lib, self.sent, self.udp = lib, [], []
+        send_type = ctypes.CFUNCTYPE(None, ctypes.POINTER(ctypes.c_uint8), ctypes.c_uint16, ctypes.POINTER(ctypes.c_uint8), ctypes.c_uint32)
+        udp_type = ctypes.CFUNCTYPE(None, ctypes.c_uint16, ctypes.POINTER(ctypes.c_uint8), ctypes.c_uint32)
+        self.send_cb = send_type(lambda dst, type_, data, size: self.sent.append((bytes(dst[:6]), type_, bytes(data[:size]))))
+        self.udp_cb = udp_type(lambda port, data, size: self.udp.append((port, bytes(data[:size]))))
+        self.mac, self.server, self.server_ip = os.urandom(6), os.urandom(6), bytes([192, 168, 1, 1])
+        lib.netInit(self.mac, 0xFFFFFFFE, self.send_cb, self.udp_cb)
+
+    def handle(self, type_, data):
+        self.lib.netHandle(self.server, type_, data, len(data))
+
+    def ip(self):
+        ptr = self.lib.netGetIp()
+        return bytes(ptr[:4]) if ptr else None
+
+    def pop(self):
+        assert len(self.sent) == 1, self.sent
+        return self.sent.pop()
+
+    def pop_dhcp(self, type_):
+        dst, eth, data = self.pop()
+        src_ip, dst_ip, proto, udp = parse_ip(data)
+        assert dst == self.BROADCAST and eth == 0x0800 and dst_ip == b"\xFF" * 4 and proto == 17
+        assert checksum(src_ip + dst_ip + struct.pack(">HH", 17, len(udp)) + udp) == 0
+        assert struct.unpack(">HHH", udp[:6]) == (68, 67, len(udp)) and len(udp) >= 308
+        dhcp = udp[8:]
+        assert dhcp[:4] == b"\1\1\6\0" and dhcp[28:34] == self.mac and dhcp[236:240] == b"\x63\x82\x53\x63"
+        options, pos = {}, 240
+        while dhcp[pos] != 255:
+            options[dhcp[pos]] = dhcp[pos + 2:pos + 2 + dhcp[pos + 1]]
+            pos += 2 + dhcp[pos + 1]
+        assert options[53] == bytes([type_])
+        self.xid = dhcp[4:8]
+        return src_ip, dhcp[12:16], options
+
+    def dhcp_reply(self, type_, ip, lease=3600, xid=None, mac=None, server=None, cut=None):
+        data = b"\2\1\6\0" + (xid or self.xid) + bytes(8) + ip + bytes(8) + (mac or self.mac).ljust(16, b"\0") + bytes(192)
+        data += b"\x63\x82\x53\x63" + bytes([53, 1, type_, 0, 0, 54, 4]) + (server or self.server_ip)
+        data += b"\x33\4" + struct.pack(">I", lease) + b"\1\4\xFF\xFF\xFF\0" + b"\xFF"
+        self.handle(0x0800, make_udp(self.server_ip, ip, 67, 68, data[:cut]))
+
+
+def test_net(lib):
+    net = Net(lib)
+    ip, me = bytes([192, 168, 1, 206]), bytes([192, 168, 1, 50])
+    net.pop_dhcp(1)
+    assert net.ip() is None
+    lib.netTick(1999)
+    assert not net.sent
+    lib.netTick(1)
+    net.pop_dhcp(1)
+
+    # Not for us or damaged.
+    net.dhcp_reply(2, ip, xid=b"abcd")
+    net.dhcp_reply(2, ip, mac=b"abcdef")
+    net.dhcp_reply(5, ip)
+    for cut in range(0, 250, 7):
+        net.dhcp_reply(2, ip, cut=cut)
+    assert not net.sent
+
+    net.dhcp_reply(2, ip)
+    _, _, options = net.pop_dhcp(3)
+    assert options[50] == ip and options[54] == net.server_ip and options[12] == b"open-agb-firm" and net.ip() is None
+    lib.netTick(2000)  # Repeats if there is no answer.
+    net.pop_dhcp(3)
+    net.dhcp_reply(5, ip, server=b"abcd")
+    assert net.ip() is None
+    net.dhcp_reply(5, ip, lease=1000)
+    assert net.ip() == ip
+    dst, eth, data = net.pop()
+    assert (dst, eth) == (net.BROADCAST, 0x0806) and data[:8] == bytes.fromhex("0001080006040001")
+    assert data[8:] == net.mac + ip + bytes(6) + ip
+
+    # ARP.
+    ask = lambda target, op=1: bytes.fromhex("000108000604") + struct.pack(">H", op) + net.server + me + bytes(6) + target
+    net.handle(0x0806, ask(ip) + bytes(18))
+    dst, eth, data = net.pop()
+    assert (dst, eth) == (net.server, 0x0806) and data == bytes.fromhex("0001080006040002") + net.mac + ip + net.server + me
+    net.handle(0x0806, ask(me))
+    net.handle(0x0806, ask(ip, 2))
+    net.handle(0x0806, ask(ip)[:27])
+    assert not net.sent
+
+    # Ping.
+    for size in (0, 1, 56, 57, 972):
+        ping = b"\x08\0\0\0\x12\x34\0\1" + os.urandom(size)
+        ping = ping[:2] + struct.pack(">H", checksum(ping)) + ping[4:]
+        for options in (b"", b"\1\1\1\1"):
+            net.handle(0x0800, make_ip(me, ip, 1, ping, options=options) + bytes(9))
+            dst, eth, data = net.pop()
+            src_ip, dst_ip, proto, icmp = parse_ip(data)
+            assert (dst, src_ip, dst_ip, proto) == (net.server, ip, me, 1)
+            assert icmp[:2] == b"\0\0" and checksum(icmp) == 0 and icmp[4:] == ping[4:]
+    good = make_ip(me, ip, 1, ping)
+    net.handle(0x0800, make_ip(me, me, 1, ping))
+    net.handle(0x0800, make_ip(me, ip, 1, ping, fragment=0x2000))
+    net.handle(0x0800, make_ip(me, ip, 1, ping[:-1] + bytes([ping[-1] ^ 1])))
+    ping = bytearray(b"\x08\0\0\0" + bytes(1200))
+    ping[2:4] = struct.pack(">H", checksum(bytes(ping)))
+    net.handle(0x0800, make_ip(me, ip, 1, bytes(ping)))  # Too big.
+    for size in range(0, len(good), 13):
+        net.handle(0x0800, good[:size])
+    assert not net.sent
+
+    # UDP.
+    net.handle(0x0800, make_udp(me, ip, 1234, 4950, b"hello") + bytes(20))
+    assert net.udp.pop() == (4950, b"hello")
+    packet = make_udp(me, ip, 1234, 4950, b"hello")
+    net.handle(0x0800, packet[:26] + b"\0\0" + packet[28:])  # No checksum.
+    assert net.udp.pop() == (4950, b"hello")
+    net.handle(0x0800, packet[:-1] + b"x")
+    net.handle(0x0800, make_udp(me, me, 1234, 4950, b"hello"))
+    assert not net.udp
+    for _ in range(20000):
+        bad = bytearray(make_udp(me, ip, 67, 68, os.urandom(260)) if os.urandom(1)[0] & 1 else packet)
+        for _ in range(3):
+            bad[os.urandom(1)[0] % len(bad)] = os.urandom(1)[0]
+        net.handle(0x0800, bytes(bad))
+    net.sent.clear()
+    net.udp.clear()
+    assert net.ip() == ip
+
+    # Renew, changed address, refused and expired.
+    lib.netTick(500 * 1000)
+    src_ip, client_ip, options = net.pop_dhcp(3)
+    assert src_ip == client_ip == ip and 50 not in options and 54 not in options and net.ip() == ip
+    net.dhcp_reply(5, ip, lease=1000)
+    net.pop()
+    lib.netTick(499 * 1000)
+    assert not net.sent
+    lib.netTick(1000)
+    net.pop_dhcp(3)
+    net.dhcp_reply(6, bytes(4))
+    net.pop_dhcp(1)
+    assert net.ip() is None
+    net.dhcp_reply(2, me)
+    net.pop_dhcp(3)
+    net.dhcp_reply(5, me, lease=0xFFFFFFFF)
+    net.pop()
+    assert net.ip() == me
+    for _ in range(24 * 60 - 1):
+        lib.netTick(60 * 1000)
+        assert net.ip() == me
+    assert len(net.sent) > 10
+    net.sent.clear()
+    lib.netTick(60 * 1000)
+    assert net.ip() is None
+    net.pop_dhcp(1)
+
+
+def test_input(lib):
+    def send(buttons, size=20):
+        lib.inputRedirectionHandle(struct.pack("<5I", buttons, 0x2000000, 0x7FF7FF, 0x80800081, 0)[:size], size)
+        return lib.inputRedirectionGetPressed()
+
+    lib.inputRedirectionReset()
+    assert send(0xFFF) == 0
+    for i in range(12):
+        assert send(0xFFF & ~(1 << i)) == (1 << i if i < 10 else 0)
+    assert send(0xFFF & ~9, 12) == 9
+    assert send(0xFFF, 11) == 9
+    for _ in range(29):
+        lib.inputRedirectionTick(17)
+    assert lib.inputRedirectionGetPressed() == 9
+    lib.inputRedirectionTick(17)
+    assert lib.inputRedirectionGetPressed() == 0
+
+
 def main():
     with tempfile.TemporaryDirectory() as directory:
         lib = build(directory)
@@ -261,6 +461,8 @@ def main():
             test_handshake(lib, 4)
             test_handshake(lib, 2)
         test_config(lib)
+        test_net(lib)
+        test_input(lib)
     print("All tests passed.")
 
 

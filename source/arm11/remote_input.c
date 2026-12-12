@@ -18,7 +18,14 @@
 
 #include "types.h"
 #include "arm11/remote_input.h"
+#include "arm11/wifi/ar6k_boot.h"
+#include "arm11/wifi/input_redirection.h"
+#include "arm11/wifi/wifi.h"
 #include "arm11/drivers/hid.h"
+#include "arm11/drivers/timer.h"
+#include "arm11/fmt.h"
+#include "fs.h"
+#include "fsutil.h"
 
 
 
@@ -26,6 +33,14 @@
 // Test pattern: Tap Start about every 2 seconds (GBA runs at ~59.7 fps).
 #define TEST_PERIOD_FRAMES  (120u)
 #define TEST_PRESS_FRAMES   (6u)
+
+void remoteInputInit(void)
+{
+}
+
+void remoteInputExit(void)
+{
+}
 
 u16 remoteInputGetPressed(void)
 {
@@ -38,9 +53,55 @@ u16 remoteInputGetPressed(void)
 	return (press ? KEY_START : 0);
 }
 #else
-// TODO: Network input.
+#define FRAME_MS      (17u)
+#define MAX_ATTEMPTS  (3u)
+
+void remoteInputInit(void)
+{
+	if(!wifiIsConfigured()) return;
+
+	char log[512];
+	u32 logSize = 0;
+	u32 res = 0;
+	for(u32 i = 1; i <= MAX_ATTEMPTS; i++)
+	{
+		ee_printf("Connecting to WiFi (%lu/%u)...\n", i, MAX_ATTEMPTS);
+		res = wifiStart();
+		if(res == 0) break;
+
+		const WifiStatus *const status = wifiGetStatus();
+		logSize += ee_snprintf(&log[logSize], sizeof(log) - logSize,
+		                       "Attempt %lu: step %u, error %lX, boot %lu, event %04X, disconnect %04lX, cmd %lX, SNR %u\n",
+		                       i, status->step, res, status->bootStep, AR6K_wmiGetLastEvent(),
+		                       status->disconnectReason, status->rejectedCmd, status->snr);
+
+		// Trying again doesn't help with these.
+		if(res == WIFI_ERR_CONFIG || res == WIFI_ERR_SECURITY || res == AR6K_ERR_FW_FILE) break;
+		TIMER_sleepMs(1000);
+	}
+	if(logSize != 0)
+	{
+		fUnlink("wifi_log.txt"); // fsQuickWrite() doesn't truncate existing files.
+		fsQuickWrite("wifi_log.txt", log, logSize);
+	}
+
+	const u8 *const ip = wifiGetIp();
+	if(res == 0 && ip != NULL) ee_printf("Remote input ready.\nIP address: %u.%u.%u.%u\n", ip[0], ip[1], ip[2], ip[3]);
+	else ee_printf("WiFi failed (step %u, error %lX).\nContinuing without it.\n", wifiGetStatus()->step, res);
+
+	// The screen goes black when the game starts.
+	TIMER_sleepMs(res == 0 ? 2000 : 6000);
+}
+
+void remoteInputExit(void)
+{
+	wifiStop();
+}
+
 u16 remoteInputGetPressed(void)
 {
-	return 0;
+	// WiFi turns itself off and releases all buttons on errors. The game should continue.
+	wifiUpdate(FRAME_MS);
+	return inputRedirectionGetPressed();
 }
 #endif

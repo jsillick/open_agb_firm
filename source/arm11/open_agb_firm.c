@@ -322,6 +322,9 @@ Result oafInitAndRun(void)
 			patchRom(romFilePath, &romSize);
 			free(romFilePath);
 
+			// Needs the SD card so it must be done before switching to GBA mode.
+			remoteInputInit();
+
 			// Set audio output and volume.
 			CODEC_setAudioOutput(g_oafConfig.audioOut);
 			CODEC_setVolumeOverride(g_oafConfig.volume);
@@ -380,6 +383,8 @@ void oafUpdate(void)
 
 void oafFinish(void)
 {
+	remoteInputExit();
+
 	// frameReadyEvent deleted by this function.
 	OAF_videoExit();
 	g_frameReadyEvent = 0;

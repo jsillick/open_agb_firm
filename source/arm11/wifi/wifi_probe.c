@@ -24,8 +24,10 @@
 #include "arm11/wifi/ar6k_htc.h"
 #include "arm11/wifi/ar6k_sdio.h"
 #include "arm11/wifi/ar6k_wmi.h"
+#include "arm11/wifi/input_redirection.h"
 #include "arm11/wifi/wifi.h"
 #include "arm11/drivers/hid.h"
+#include "arm11/drivers/timer.h"
 #include "arm11/fmt.h"
 #include "drivers/gfx.h"
 #include "fs.h"
@@ -112,32 +114,33 @@ static u32 findManfid(const u32 cis, u32 *const out)
 	return AR6K_ERR_TIMEOUT;
 }
 
-// Counts received packets to see if decryption works and if we stay connected.
-static void listen(void)
+// Answers pings and shows remotely pressed buttons for a while.
+static void serve(void)
 {
-	u32 arp = 0, ipv4 = 0, ipv6 = 0, other = 0, waited = 0;
-	u32 res = 0;
-	probeLog("Listen for 10 seconds... ");
-	for(u32 packets = 0; packets < 2000 && waited < 10000; packets++)
-	{
-		Ar6kEthPacket packet;
-		res = wifiReceive(&packet, 100);
-		if(res == AR6K_ERR_TIMEOUT)
-		{
-			waited += 100;
-			res = 0;
-			continue;
-		}
-		if(res != 0) break;
-		if(packet.kind != AR6K_PACKET_DATA) continue;
+	probeLog("Get IP address... ");
+	if(!check(wifiStartNetwork())) return;
+	const u8 *const ip = wifiGetIp();
+	probeLog("  %u.%u.%u.%u\n", ip[0], ip[1], ip[2], ip[3]);
 
-		if(packet.type == 0x0806)      arp++;
-		else if(packet.type == 0x0800) ipv4++;
-		else if(packet.type == 0x86DD) ipv6++;
-		else                           other++;
+	ee_printf("Waiting 60 s for pings and buttons.\n");
+	u32 res = 0, changes = 0;
+	u16 last = 0, all = 0;
+	for(u32 i = 0; i < 6000 && res == 0; i++)
+	{
+		res = wifiUpdate(10);
+		const u16 pressed = inputRedirectionGetPressed();
+		if(pressed != last)
+		{
+			ee_printf("Buttons %03X\n", pressed);
+			last = pressed;
+			all |= pressed;
+			changes++;
+		}
+		TIMER_sleepMs(10);
 	}
+	probeLog("Serve... ");
 	check(res);
-	probeLog("  ARP %lu, IPv4 %lu, IPv6 %lu, other %lu\n", arp, ipv4, ipv6, other);
+	probeLog("  %lu button changes, seen %03X\n", changes, all);
 }
 
 static void join(void)
@@ -147,13 +150,15 @@ static void join(void)
 	const WifiStatus *const status = wifiGetStatus();
 	probeLog("  Step %u, %u MHz, SNR %u, RSN %u\n", status->step, status->channel, status->snr, status->sentRsnFound);
 
-	if(ok) listen();
+	// This reports the result before the connection is closed.
+	if(ok) serve();
 	else if(status->step == WIFI_STEP_CONFIG) probeLog("  Check wifi.ini\n");
 	else if(status->step == WIFI_STEP_MSG3)   probeLog("  Wrong password?\n");
 
 	probeLog("  Disconnect %04lX, rejected cmd %lX\n", status->disconnectReason, status->rejectedCmd);
 	probeLog("  Last event %04X\n", AR6K_wmiGetLastEvent());
-	AR6K_wmiDisconnect();
+	if(ok) wifiStop(); // The chip may already be turned off in this case.
+	else wifiDisconnect();
 }
 
 // Boots the firmware and joins the network from wifi.ini.

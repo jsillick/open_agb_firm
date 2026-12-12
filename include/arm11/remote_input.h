@@ -26,6 +26,11 @@ extern "C"
 {
 #endif
 
+// Connects to the network if WiFi is set up. Shows messages on the console.
+void remoteInputInit(void);
+
+void remoteInputExit(void);
+
 // Returns the remotely pressed GBA buttons. Must be called once per frame.
 // Bits (1 = pressed): A, B, Select, Start, Right, Left, Up, Down, R, L.
 u16 remoteInputGetPressed(void);
