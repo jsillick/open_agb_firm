@@ -201,7 +201,7 @@ open_agb_firm can receive button presses over WiFi from apps made for the InputR
 
 ### Requirements
 * A 2.4 GHz network with WPA2 (AES) and a password. Open, WEP, WPA3-only and enterprise networks don't work.
-* This was only tested on a New 2DS XL. Other models may not work.
+* This was only tested on a New 2DS XL and a New 3DS XL. Other models may not work.
 
 ### WiFi firmware
 The WiFi chip needs firmware made by Nintendo which we can't distribute, so you have to dump it from your own console. This only has to be done once. You need [GodMode9](https://github.com/d0k3/GodMode9), Python 3 and a copy of this repository.
