@@ -23,9 +23,14 @@
 // Apps send their state every 50 ms even if nothing changed.
 #define TIMEOUT_MS  (500u)
 
+// HOME/power buttons (1 = pressed).
+#define SPECIAL_POWER       (1u<<1)
+#define SPECIAL_POWER_HELD  (1u<<2)
+
 
 static u16 g_pressed = 0;
 static u32 g_timeLeft = 0;
+static bool g_powerPressed = false;
 
 
 
@@ -37,6 +42,9 @@ void inputRedirectionHandle(const u8 *const data, const u32 size)
 
 	g_pressed  = ~((u32)data[1]<<8 | data[0]) & 0x3FFu;
 	g_timeLeft = TIMEOUT_MS;
+
+	// Remember it because the release may arrive before anyone looks at it.
+	if(size >= 20 && (data[16] & (SPECIAL_POWER | SPECIAL_POWER_HELD)) != 0) g_powerPressed = true;
 }
 
 void inputRedirectionTick(const u32 ms)
@@ -50,8 +58,17 @@ u16 inputRedirectionGetPressed(void)
 	return g_pressed;
 }
 
+bool inputRedirectionPowerPressed(void)
+{
+	const bool pressed = g_powerPressed;
+	g_powerPressed = false;
+
+	return pressed;
+}
+
 void inputRedirectionReset(void)
 {
-	g_pressed  = 0;
-	g_timeLeft = 0;
+	g_pressed      = 0;
+	g_timeLeft     = 0;
+	g_powerPressed = false;
 }

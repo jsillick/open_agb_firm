@@ -35,6 +35,9 @@ void remoteInputExit(void);
 // Bits (1 = pressed): A, B, Select, Start, Right, Left, Up, Down, R, L.
 u16 remoteInputGetPressed(void);
 
+// Returns true once after the power button was pressed remotely.
+bool remoteInputPowerPressed(void);
+
 #ifdef __cplusplus
 } // extern "C"
 #endif

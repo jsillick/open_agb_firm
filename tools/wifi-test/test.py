@@ -47,6 +47,7 @@ def build(directory):
     lib.wpaParseRsn.restype = RsnInfo
     lib.netGetIp.restype = ctypes.POINTER(ctypes.c_uint8)
     lib.inputRedirectionGetPressed.restype = ctypes.c_uint16
+    lib.inputRedirectionPowerPressed.restype = ctypes.c_bool
     return lib
 
 
@@ -452,6 +453,21 @@ def test_input(lib):
     assert lib.inputRedirectionGetPressed() == 0
 
 
+def test_power(lib):
+    def send(special, size=20):
+        lib.inputRedirectionHandle(struct.pack("<5I", 0xFFF, 0x2000000, 0x7FF7FF, 0x80800081, special)[:size], size)
+
+    lib.inputRedirectionReset()
+    for special, size, expected in ((0, 20, False), (1, 20, False), (2, 20, True), (4, 20, True), (2, 12, False), (2, 19, False)):
+        send(special, size)
+        send(0)  # Must not get lost if it's released immediately.
+        assert lib.inputRedirectionPowerPressed() == expected
+        assert not lib.inputRedirectionPowerPressed()
+    send(2)
+    lib.inputRedirectionReset()
+    assert not lib.inputRedirectionPowerPressed()
+
+
 def main():
     with tempfile.TemporaryDirectory() as directory:
         lib = build(directory)
@@ -463,6 +479,7 @@ def main():
         test_config(lib)
         test_net(lib)
         test_input(lib)
+        test_power(lib)
     print("All tests passed.")
 
 

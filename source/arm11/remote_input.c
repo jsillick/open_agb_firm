@@ -52,6 +52,11 @@ u16 remoteInputGetPressed(void)
 
 	return (press ? KEY_START : 0);
 }
+
+bool remoteInputPowerPressed(void)
+{
+	return false;
+}
 #else
 #define FRAME_MS      (17u)
 #define MAX_ATTEMPTS  (3u)
@@ -103,5 +108,10 @@ u16 remoteInputGetPressed(void)
 	// WiFi turns itself off and releases all buttons on errors. The game should continue.
 	wifiUpdate(FRAME_MS);
 	return inputRedirectionGetPressed();
+}
+
+bool remoteInputPowerPressed(void)
+{
+	return inputRedirectionPowerPressed();
 }
 #endif

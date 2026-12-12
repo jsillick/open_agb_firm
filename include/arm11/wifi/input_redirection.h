@@ -39,6 +39,9 @@ void inputRedirectionTick(const u32 ms);
 // Returns the pressed GBA buttons. See remote_input.h.
 u16 inputRedirectionGetPressed(void);
 
+// Returns true once after the power button was pressed.
+bool inputRedirectionPowerPressed(void);
+
 void inputRedirectionReset(void);
 
 #ifdef __cplusplus
