@@ -19,6 +19,7 @@
 #include "oaf_error_codes.h"
 #include "fs.h"
 #include "arm11/open_agb_firm.h"
+#include "arm11/remote_input.h"
 #include "drivers/gfx.h"
 #include "arm11/drivers/mcu.h"
 #include "arm11/console.h"
@@ -42,6 +43,7 @@ int main(void)
 		{
 			hidScanInput();
 			if(hidGetExtraKeys(0) & (KEY_POWER_HELD | KEY_POWER)) break;
+			if(remoteInputPowerPressed()) break;
 
 			oafUpdate();
 		}
