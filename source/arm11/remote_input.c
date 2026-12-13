@@ -167,7 +167,11 @@ void remoteInputExit(void)
 
 	DsrShared *const s = g_api->shared;
 	s->stop = 1;
-	for(u32 i = 0; i < 200 && !s->stopped; i++) g_api->run(10000);
+	for(u32 i = 0; i < 1000 && !s->stopped; i++)
+	{
+		g_api->run(10000);
+		TIMER_sleepMs(1); // run() returns early while it waits for something.
+	}
 	TIMER_stop();
 	g_api = NULL;
 }
