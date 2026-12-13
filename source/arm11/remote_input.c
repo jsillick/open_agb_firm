@@ -111,7 +111,7 @@ void remoteInputInit(void)
 		remoteInputExit();
 	}
 
-	// The screen goes black when the game starts.
+	// Time to read it. The text also stays on the bottom screen while playing.
 	TIMER_sleepMs(g_api != NULL ? 2000 : 6000);
 }
 
