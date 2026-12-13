@@ -16,7 +16,6 @@
  *   along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <malloc.h>
 #include <stdlib.h>
 #include <string.h>
 #include "types.h"
@@ -81,13 +80,17 @@ static void* loadFile(void)
 	const u32 size = fSize(f);
 	const u32 memSize = (size + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
 	RiHeader *header = NULL;
-	if(size >= sizeof(RiHeader) && size <= MAX_SIZE && (header = (RiHeader*)memalign(PAGE_SIZE, memSize)) != NULL)
+	void *mem;
+	if(size >= sizeof(RiHeader) && size <= MAX_SIZE && (mem = malloc(memSize + PAGE_SIZE)) != NULL)
 	{
+		// Only whole pages can be executable.
+		header = (RiHeader*)(((u32)mem + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1));
+
 		u32 read = 0;
 		if(fRead(f, header, size, &read) != RES_OK || read != size ||
 		   header->magic != RI_MAGIC || header->version != RI_VERSION || header->size != size)
 		{
-			free(header);
+			free(mem);
 			header = NULL;
 		}
 		else
