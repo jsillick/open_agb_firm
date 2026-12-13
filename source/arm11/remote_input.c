@@ -16,10 +16,8 @@
  *   along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <stdlib.h>
 #include <string.h>
 #include "types.h"
-#include "arm.h"
 #include "mem_map.h"
 #include "fs.h"
 #include "fsutil.h"
@@ -33,8 +31,6 @@
 
 #define FILE_PATH       "sdmc:/GBAREMOTE.BIN"
 #define LOG_PATH        "remote_input_log.txt"
-#define MAX_SIZE        (0x20000u)
-#define PAGE_SIZE       (0x1000u)
 #define CONNECT_FRAMES  (25u * 60) // Time limit.
 #define UPDATE_US       (2000u)    // Per frame.
 
@@ -48,29 +44,6 @@ static u32 getTicks(void)
 	return ~TIMER_getTicks(); // It counts down.
 }
 
-// The heap is not executable. Clears the execute never bit of its (small) pages.
-static void makeExecutable(const void *const mem, const u32 size)
-{
-	// The tables are read-only. Ignore this for a moment.
-	const u32 dacr = __getDacr();
-	__setDacr(3);
-	__isb();
-
-	const u32 *const l1 = (const u32*)A11_MMU_TABLES_BASE;
-	for(u32 va = (u32)mem; va < (u32)mem + size; va += PAGE_SIZE)
-	{
-		vu32 *const l2 = (vu32*)(l1[va>>20] & ~0x3FFu);
-		l2[va>>12 & 0xFFu] &= ~1u;
-	}
-	__dsb();
-
-	__setDacr(dacr);
-	__isb();
-	__asm__ volatile("mcr p15, 0, %0, c8, c7, 0" : : "r" (0) : "memory"); // Invalidate the TLB.
-	__dsb();
-	__isb();
-}
-
 // Returns NULL if there is no file or it's not valid.
 static void* loadFile(void)
 {
@@ -78,26 +51,17 @@ static void* loadFile(void)
 	if(fOpen(&f, FILE_PATH, FA_OPEN_EXISTING | FA_READ) != RES_OK) return NULL;
 
 	const u32 size = fSize(f);
-	const u32 memSize = (size + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
 	RiHeader *header = NULL;
-	void *mem;
-	if(size >= sizeof(RiHeader) && size <= MAX_SIZE && (mem = malloc(memSize + PAGE_SIZE)) != NULL)
+	if(size >= sizeof(RiHeader) && size <= A11_EXT_CODE_SIZE)
 	{
-		// Only whole pages can be executable.
-		header = (RiHeader*)(((u32)mem + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1));
-
+		header = (RiHeader*)A11_EXT_CODE_BASE; // The only memory that is writable and executable. Nothing else uses it.
 		u32 read = 0;
 		if(fRead(f, header, size, &read) != RES_OK || read != size ||
-		   header->magic != RI_MAGIC || header->version != RI_VERSION || header->size != size)
-		{
-			free(mem);
-			header = NULL;
-		}
+		   header->magic != RI_MAGIC || header->version != RI_VERSION || header->size != size) header = NULL;
 		else
 		{
 			flushDCacheRange(header, size);
 			invalidateICache();
-			makeExecutable(header, memSize);
 		}
 	}
 	fClose(f);
