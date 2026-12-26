@@ -128,6 +128,11 @@ bool remoteInputPowerPressed(void)
 	return g_api != NULL && g_api->shared->power != 0;
 }
 
+bool remoteInputConnected(void)
+{
+	return g_api != NULL && g_api->shared->connected != 0;
+}
+
 void remoteInputExit(void)
 {
 	if(g_api == NULL) return;

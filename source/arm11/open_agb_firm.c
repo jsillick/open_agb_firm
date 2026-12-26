@@ -33,6 +33,7 @@
 #include "arm11/save_type.h"
 #include "arm11/patch.h"
 #include "arm11/remote_input.h"
+#include "arm11/link_test.h"
 #include "arm11/drivers/codec.h"
 #include "drivers/lgy_common.h"
 #include "arm11/oaf_video.h"
@@ -163,6 +164,7 @@ static void updateBacklight(void)
 	}
 }
 
+#ifndef LINK_TEST
 static Result showFileBrowser(char romAndSavePath[512])
 {
 	Result res;
@@ -210,6 +212,7 @@ static Result showFileBrowser(char romAndSavePath[512])
 
 	return res;
 }
+#endif
 
 static void rom2GameCfgPath(char romPath[512])
 {
@@ -283,6 +286,11 @@ Result oafInitAndRun(void)
 	{
 		do
 		{
+#ifdef LINK_TEST
+			strcpy(filePath, LINK_TEST_ROM);
+			res = RES_OK;
+			ee_puts("Loading link test...");
+#else
 			// Try to load the ROM path from autoboot.txt.
 			// If this file doesn't exist show the file browser.
 			res = fsLoadPathFromFile("autoboot.txt", filePath);
@@ -293,6 +301,7 @@ Result oafInitAndRun(void)
 				ee_puts("Loading...");
 			}
 			else if(res != RES_OK) break;
+#endif
 
 			//make copy of rom path
 			char *const romFilePath = (char*)calloc(strlen(filePath)+1, 1);
@@ -308,6 +317,11 @@ Result oafInitAndRun(void)
 			rom2GameCfgPath(filePath);
 			res = parseOafConfig(filePath, &g_oafConfig, false);
 			if(res != RES_OK && res != RES_FR_NO_FILE) break;
+
+#ifdef LINK_TEST
+			g_oafConfig.colorProfile = 0; // Needs core 1.
+			g_oafConfig.saveType     = SAVE_TYPE_SRAM_256k;
+#endif
 
 			// Adjust the path for the save file and get save type.
 			gameCfg2SavePath(filePath, g_oafConfig.saveSlot);
@@ -347,6 +361,9 @@ Result oafInitAndRun(void)
 				// Sync LgyCap start with LCD VBlank.
 				GFX_waitForVBlank0();
 				LGY11_switchMode();
+#ifdef LINK_TEST
+				linkTestStart();
+#endif
 			}
 		} while(0);
 	}
@@ -372,8 +389,14 @@ void oafUpdate(void)
 	// Keep their override value at pressed and only select them while they are
 	// remotely pressed. This way physical buttons continue to work.
 	const u16 remote = remoteInputUpdate();
+#ifdef LINK_TEST
+	(void)pressed;
+	(void)remote;
+	linkTestUpdate(remoteInputConnected());
+#else
 	LGY11_setInputState(pressed | remote | (~g_mappedButtons & 0x3FFu));
 	LGY11_selectInput(g_mappedButtons | remote);
+#endif
 
 	CODEC_runHeadphoneDetection();
 	updateBacklight();

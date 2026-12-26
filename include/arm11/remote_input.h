@@ -38,6 +38,8 @@ u16 remoteInputUpdate(void);
 // Returns true after the power button was pressed remotely.
 bool remoteInputPowerPressed(void);
 
+bool remoteInputConnected(void);
+
 void remoteInputExit(void);
 
 #ifdef __cplusplus
