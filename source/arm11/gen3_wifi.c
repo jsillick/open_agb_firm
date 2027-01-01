@@ -26,6 +26,9 @@
 #include "drivers/prng.h"
 #include "arm11/fmt.h"
 #include "system.h"
+#include "drivers/gfx.h"
+#include "arm11/power.h"
+#include "arm11/drivers/hid.h"
 #include "arm11/drivers/performance_monitor.h"
 #include "arm11/drivers/scu.h"
 #include "arm11/drivers/timer.h"
@@ -43,6 +46,10 @@
 #define PAGE_SIZE       (0x1000u)
 #define PAGE_XN         BIT(0)
 #define PAGE_READ_ONLY  BIT(9) // APX.
+
+// Much more than they need.
+#define CORE1_TIMEOUT_MS  (3000u)
+#define ARM9_TIMEOUT_MS   (15000u)
 
 static_assert(GEN3_TABLE_SIZE == (L1_ENTRIES + L2_ENTRIES) * 4 && GEN3_TABLE_ADDR % 0x4000 == 0, "Error: Wrong place for MMU tables!");
 static_assert(GEN3_TABLE_ADDR + GEN3_TABLE_SIZE <= GEN3_REQUEST_ADDR && GEN3_FIRMWARE_ADDR + GEN3_FIRMWARE_SIZE <= GEN3_TABLE_ADDR &&
@@ -172,10 +179,23 @@ static void core1Main(void)
 	__cpsie(i);
 }
 
+// Something still uses FCRAM and we can't stop it. So starting the game would hang or damage it. Nothing is lost here, because
+// the save isn't loaded yet.
+[[noreturn]] static void cantStart(const char *const reason)
+{
+	ee_printf("Wi-Fi: %s\nThe game can't start. Press POWER.\nWithout " GEN3_PROGRAM_PATH " it starts without Wi-Fi.\n", reason);
+	while(1)
+	{
+		GFX_waitForVBlank0();
+		hidScanInput();
+		if(hidGetExtraKeys(0) & (KEY_POWER_HELD | KEY_POWER)) power_off();
+	}
+}
+
 // Until core 1 can be started for something else again. Only gives up if the program hangs.
 static void waitCore1Standby(void)
 {
-	for(u32 i = 0; i < 1000; i++)
+	for(u32 i = 0; i < CORE1_TIMEOUT_MS; i++) // Starting the Wi-Fi chip can take a while.
 	{
 		if(g_state == STATE_OFF && getScuRegs()->mn3 == 0) break;
 		TIMER_sleepMs(1);
@@ -245,16 +265,16 @@ static void requestFirmware(void)
 	req->state    = GEN3_REQ_WAITING;
 	flushDCacheRange(req, sizeof(*req));
 
-	// No time limit: The ARM9 uses FCRAM for this, so we can't start the game before it's done. Its functions have limits.
-	u32 state;
-	do
+	// Any command wakes it up. Repeat it all the time, because it can miss one while it goes to sleep. That's also possible
+	// in the middle of reading the eMMC.
+	for(u32 i = 0;; i++)
 	{
-		// Any command wakes it up. It could miss one, so repeat it.
-		if(req->state == GEN3_REQ_WAITING) (void)PRNG_GetRand0();
+		(void)PRNG_GetRand0();
 		TIMER_sleepMs(1);
 		invalidateDCacheRange(req, sizeof(*req));
-		state = req->state;
-	} while(state != GEN3_REQ_DONE);
+		if(req->state == GEN3_REQ_DONE) break;
+		if(i >= ARM9_TIMEOUT_MS) cantStart("Reading the firmware takes too long.");
+	}
 
 	g_firmwareSize = (req->size <= GEN3_FIRMWARE_SIZE ? req->size : 0);
 	if(g_firmwareSize == 0) ee_printf("Wi-Fi: No firmware (error %lu).\n", req->error);
@@ -271,7 +291,11 @@ bool gen3WifiInit(const u32 romSize)
 	g_state = STATE_LOADING;
 	__dmb();
 	__systemBootCore1(core1Main);
-	while(g_state == STATE_LOADING) TIMER_sleepMs(1);
+	for(u32 i = 0; g_state == STATE_LOADING; i++)
+	{
+		if(i >= CORE1_TIMEOUT_MS) cantStart("CPU core 1 doesn't answer.");
+		TIMER_sleepMs(1);
+	}
 
 	if(g_state != STATE_READY)
 	{

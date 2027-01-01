@@ -62,8 +62,7 @@ enum
 	GEN3_FW_ERR_EXHEADER,
 	GEN3_FW_ERR_EXEFS,
 	GEN3_FW_ERR_CODE,
-	GEN3_FW_ERR_UNKNOWN,  // Not the code we know.
-	GEN3_FW_ERR_TIMEOUT
+	GEN3_FW_ERR_UNKNOWN   // Not the code we know.
 };
 
 // Exactly one cache line.
