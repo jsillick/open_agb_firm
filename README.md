@@ -197,6 +197,13 @@ Options for advanced users. No pun intended.
 open_agb_firm supports automatically applying IPS and UPS patches. To use a patch, rename the patch file to match the ROM file name (without the extension).
 * If you wanted to apply an IPS patch to `example.gba`, rename the patch file to `example.ips`
 
+## Wi-Fi for Pokémon games
+The English versions of Pokémon Ruby, Sapphire, Emerald, FireRed and LeafGreen can trade and battle with another console over your Wi-Fi network. The games think they are connected with a Link Cable or a Wireless Adapter.
+* Copy `pokemon-modern-wifi-gba-oaf.bin` from [pokemon-modern-wifi](https://github.com/jsillick/pokemon-modern-wifi) to the folder `/_nds` on your SD card. Without this file nothing changes.
+* The console uses the networks that are saved in System Settings. Only WPA and WPA2 work.
+* There is no color correction in these games while the file is there (`colorProfile` is ignored). Both need the second CPU core.
+* The firmware of the Wi-Fi chip is read from the console's internal memory each time one of these games starts. open_agb_firm never writes to that memory.
+
 ## Known Issues
 This section is reserved for a listing of known issues. At present only this remains:
 * Sleep mode is not fully implemented.
@@ -212,7 +219,7 @@ open_agb_firm using the 3DS's built-in GBA hardware. Unfortunately, this comes w
 * \>32 MiB (>256 Mbit) games and homebrew.
 * Games with extra hardware built into the cartridge (except real-time clocks). Patches are required.
 * Proper save autodetection (can't find save type during gameplay).
-* GBA serial port (aka Link Cable).
+* GBA serial port (aka Link Cable). Except for [Pokémon games over Wi-Fi](#wi-fi-for-pokémon-games).
 * \>32 KiB (>256 Kbit) SRAM (homebrew games/emulators).
 * Reboots are required for switching between games.
 * No save states. Very difficult to implement because no direct hardware access.

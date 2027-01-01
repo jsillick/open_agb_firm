@@ -32,6 +32,7 @@
 #include "arm11/config.h"
 #include "arm11/save_type.h"
 #include "arm11/patch.h"
+#include "arm11/gen3_wifi.h"
 #include "arm11/drivers/codec.h"
 #include "drivers/lgy_common.h"
 #include "arm11/oaf_video.h"
@@ -320,12 +321,16 @@ Result oafInitAndRun(void)
 			patchRom(romFilePath, &romSize);
 			free(romFilePath);
 
+			// Wi-Fi for the Pokemon games of the third generation. Turns color correction off if it's used.
+			gen3WifiInit(romSize);
+
 			// Set audio output and volume.
 			CODEC_setAudioOutput(g_oafConfig.audioOut);
 			CODEC_setVolumeOverride(g_oafConfig.volume);
 
 			// Prepare ARM9 for GBA mode + save loading.
 			res = LGY_prepareGbaMode(g_oafConfig.directBoot, saveType, filePath);
+			if(res != RES_OK) gen3WifiStop();
 			if(res == RES_OK)
 			{
 				// Initialize video output (frame capture, post processing ect.).
@@ -336,7 +341,7 @@ Result oafInitAndRun(void)
 				u16 overrides = 0;
 				for(unsigned i = 0; i < 10; i++)
 					if(maps[i] != 0) overrides |= 1u<<i;
-				LGY11_selectInput(overrides);
+				if(!gen3WifiStart(overrides)) LGY11_selectInput(overrides);
 
 				// Sync LgyCap start with LCD VBlank.
 				GFX_waitForVBlank0();
@@ -361,7 +366,8 @@ void oafUpdate(void)
 		if((kHeld & maps[i]) != 0)
 			pressed |= 1u<<i;
 	}
-	LGY11_setInputState(pressed);
+	if(!gen3WifiSetInputState(pressed)) LGY11_setInputState(pressed);
+	gen3WifiShowStatus();
 
 	CODEC_runHeadphoneDetection();
 	updateBacklight();
@@ -374,5 +380,6 @@ void oafFinish(void)
 	// frameReadyEvent deleted by this function.
 	OAF_videoExit();
 	g_frameReadyEvent = 0;
+	gen3WifiStop();
 	LGY11_deinit();
 }
