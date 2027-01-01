@@ -64,7 +64,7 @@
 #define EXEFS_HEADER_SIZE     (0x200u)
 #define EXEFS_FIRST_HASH      (0x1E0u) // They are in reverse order.
 
-// What source/wifi/ar6k_boot.c in pokemon-modern-wifi expects.
+// What source/wifi/ar6k_boot.c in pokemon-gen3-3ds-link expects.
 typedef struct
 {
 	char magic[4]; // "A6FW"

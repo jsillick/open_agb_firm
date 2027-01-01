@@ -21,5 +21,5 @@
 
 
 
-KHandle OAF_videoInit(void);
+KHandle OAF_videoInit(bool keepBottomScreen); // Release builds turn it off otherwise.
 void OAF_videoExit(void);

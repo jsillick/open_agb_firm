@@ -19,13 +19,14 @@
  */
 
 #include "types.h"
+#include "gen3_link.h"
 
 
 // Connects the Pokemon games of the third generation with another console over Wi-Fi. They think it's the Link Cable or
-// the Wireless Adapter. The program for this is a separate file, see gba_wifi_oaf.h. It runs on core 1, which otherwise
+// the Wireless Adapter. The program for this is in a separate file, see gen3_link.h and gba_wifi_oaf.h. It runs on core 1, which otherwise
 // does color correction. So there is none in these games. Without the file or in any other game nothing of this does
 // anything and all functions return false.
-#define GEN3_PROGRAM_PATH  "sdmc:/_nds/pokemon-modern-wifi-gba-oaf.bin"
+#define GEN3_PROGRAM_PATH  "sdmc:" GEN3_LINK_FILE
 
 
 
@@ -36,10 +37,17 @@ bool gen3WifiInit(u32 romSize);
 // presses buttons to talk to the game.
 bool gen3WifiStart(u16 overrides);
 
-// Instead of LGY11_setInputState() if it returns true.
-bool gen3WifiSetInputState(u16 pressed);
+// Instead of LGY11_setInputState() if it returns true. maps are the buttonMaps of the config and held is hidKeysHeld(). This
+// adds the buttons of remote input if it's turned on in the Wi-Fi options (ds_wifi_options.h).
+bool gen3WifiSetInputState(const u32 maps[10], u32 held);
 
-// Shows changes of the connection on the console. Only in debug builds, otherwise the screen is off.
+// Whether POWER was pressed with remote input.
+bool gen3WifiPowerPressed(void);
+
+// Whether the bottom screen must stay on at the start, for the address for remote input. gen3WifiShowStatus() turns it off.
+bool gen3WifiNeedsScreen(void);
+
+// Call this once per frame. Shows changes of the connection on the console. In release builds only with remote input.
 void gen3WifiShowStatus(void);
 
 // Turns Wi-Fi off and gives core 1 back.
