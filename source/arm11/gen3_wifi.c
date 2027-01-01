@@ -236,11 +236,19 @@ static bool loadProgram(void)
 	FHandle f;
 	if(fOpen(&f, GEN3_PROGRAM_PATH, FA_OPEN_EXISTING | FA_READ) != RES_OK) return false;
 
-	const u32 size = fSize(f);
+	// Our program is one of the two in the file.
 	GwoHeader *const buf = (GwoHeader*)GEN3_WORK_ADDR; // Like the game.
+	const Gen3LinkHeader *const link = (const Gen3LinkHeader*)buf;
+	u32 size = 0;
 	u32 read = 0;
-	Result res = RES_OK;
-	if(size >= sizeof(GwoHeader) && size <= GEN3_PROGRAM_SIZE) res = fRead(f, buf, size, &read);
+	Result res = fRead(f, buf, sizeof(*link), &read);
+	if(res == RES_OK && read == sizeof(*link) && gen3LinkIsValid(link, &link->oaf, fSize(f)))
+	{
+		size = link->oaf.size;
+		res  = fLseek(f, link->oaf.offset);
+	}
+	read = 0;
+	if(res == RES_OK && size >= sizeof(GwoHeader) && size <= GEN3_PROGRAM_SIZE) res = fRead(f, buf, size, &read);
 	fClose(f);
 
 	if(res != RES_OK || read != size || size < sizeof(GwoHeader) || buf->magic != GWO_MAGIC || buf->fileSize != size ||

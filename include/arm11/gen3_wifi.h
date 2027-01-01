@@ -19,13 +19,14 @@
  */
 
 #include "types.h"
+#include "gen3_link.h"
 
 
 // Connects the Pokemon games of the third generation with another console over Wi-Fi. They think it's the Link Cable or
-// the Wireless Adapter. The program for this is a separate file, see gba_wifi_oaf.h. It runs on core 1, which otherwise
+// the Wireless Adapter. The program for this is in a separate file, see gen3_link.h and gba_wifi_oaf.h. It runs on core 1, which otherwise
 // does color correction. So there is none in these games. Without the file or in any other game nothing of this does
 // anything and all functions return false.
-#define GEN3_PROGRAM_PATH  "sdmc:/_nds/pokemon-modern-wifi-gba-oaf.bin"
+#define GEN3_PROGRAM_PATH  "sdmc:" GEN3_LINK_FILE
 
 
 
