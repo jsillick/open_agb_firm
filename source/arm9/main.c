@@ -19,12 +19,17 @@
 #include "types.h"
 #include "mem_map.h"
 #include "arm.h"
+#include "arm9/wifi_firmware.h"
 
 
 
 int main(void)
 {
-	while(1) __wfi();
+	while(1)
+	{
+		__wfi();
+		handleFirmwareRequest();
+	}
 
 	return 0;
 }
