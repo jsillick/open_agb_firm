@@ -334,7 +334,7 @@ Result oafInitAndRun(void)
 			if(res == RES_OK)
 			{
 				// Initialize video output (frame capture, post processing ect.).
-				g_frameReadyEvent = OAF_videoInit();
+				g_frameReadyEvent = OAF_videoInit(gen3WifiNeedsScreen());
 
 				// Setup button overrides.
 				const u32 *const maps = g_oafConfig.buttonMaps;
@@ -366,7 +366,7 @@ void oafUpdate(void)
 		if((kHeld & maps[i]) != 0)
 			pressed |= 1u<<i;
 	}
-	if(!gen3WifiSetInputState(pressed)) LGY11_setInputState(pressed);
+	if(!gen3WifiSetInputState(maps, kHeld)) LGY11_setInputState(pressed);
 	gen3WifiShowStatus();
 
 	CODEC_runHeadphoneDetection();

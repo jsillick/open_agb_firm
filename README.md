@@ -202,6 +202,7 @@ The English versions of Pokémon Ruby, Sapphire, Emerald, FireRed and LeafGreen 
 * Copy `pokemon-modern-wifi-gba-oaf.bin` from [pokemon-modern-wifi](https://github.com/jsillick/pokemon-modern-wifi) to the folder `/_nds` on your SD card. Without this file nothing changes.
 * The console uses the networks that are saved in System Settings. Only WPA and WPA2 work.
 * There is no color correction in these games while the file is there (`colorProfile` is ignored). Both need the second CPU core.
+* Remote input: Turn it on in Rosalina's menu (`DS and GBA Wi-Fi options`) or put `modern_wifi = 1` and `remote_input = 1` in `/_nds/wifi_options.ini`. Then another device can press buttons in these games with any app for Luma3DS's InputRedirection, also while you trade or battle. The bottom screen shows the address for the app until 15 seconds after it has connected. The stick is the D-Pad and POWER turns the console off. Anyone in your network can use it while it's on.
 * The firmware of the Wi-Fi chip is read from the console's internal memory each time one of these games starts. open_agb_firm never writes to that memory.
 
 ## Known Issues

@@ -442,14 +442,17 @@ static KHandle setupFrameCapture(const u8 scaler, const bool colorCorrectionEnab
 	return LGYCAP_init(LGYCAP_DEV_TOP, &gbaCfg);
 }
 
-KHandle OAF_videoInit(void)
+KHandle OAF_videoInit([[maybe_unused]] const bool keepBottomScreen)
 {
 #ifdef NDEBUG
 	// Force black and turn the backlight off on the bottom screen.
 	// Don't turn the backlight off on 2DS (1 panel).
-	GFX_setForceBlack(false, true);
-	if(MCU_getSystemModel() != SYS_MODEL_2DS)
-		GFX_powerOffBacklight(GFX_BL_BOT);
+	if(!keepBottomScreen)
+	{
+		GFX_setForceBlack(false, true);
+		if(MCU_getSystemModel() != SYS_MODEL_2DS)
+			GFX_powerOffBacklight(GFX_BL_BOT);
+	}
 #endif
 
 	// Initialize frame capture.

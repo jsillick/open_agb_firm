@@ -21,12 +21,14 @@
 #include "mem_map.h"
 #include "arm.h"
 #include "fs.h"
+#include "fsutil.h"
 #include "drivers/cache.h"
 #include "drivers/lgy_common.h"
 #include "drivers/prng.h"
 #include "arm11/fmt.h"
 #include "system.h"
 #include "drivers/gfx.h"
+#include "arm11/drivers/mcu.h"
 #include "arm11/power.h"
 #include "arm11/drivers/hid.h"
 #include "arm11/drivers/performance_monitor.h"
@@ -34,9 +36,11 @@
 #include "arm11/drivers/timer.h"
 #include "arm11/config.h"
 #include "arm11/gen3_wifi.h"
+#include "arm11/remote_input.h"
 #include "arm11/wifi_networks.h"
 #include "gba_wifi_oaf.h"
 #include "gen3_firmware.h"
+#include "ds_wifi_options.h"
 
 
 #define L1_ENTRIES      (4096u)
@@ -50,6 +54,8 @@
 // Much more than they need.
 #define CORE1_TIMEOUT_MS  (3000u)
 #define ARM9_TIMEOUT_MS   (15000u)
+
+#define SHOW_FRAMES       (60u * 15) // How long the address stays on the screen.
 
 static_assert(GEN3_TABLE_SIZE == (L1_ENTRIES + L2_ENTRIES) * 4 && GEN3_TABLE_ADDR % 0x4000 == 0, "Error: Wrong place for MMU tables!");
 static_assert(GEN3_TABLE_ADDR + GEN3_TABLE_SIZE <= GEN3_REQUEST_ADDR && GEN3_FIRMWARE_ADDR + GEN3_FIRMWARE_SIZE <= GEN3_TABLE_ADDR &&
@@ -81,7 +87,7 @@ static GwoHost g_host;
 static DswNetwork g_networks[DSW_MAX_NETWORKS];
 static u32 g_firmwareSize = 0;
 
-static u16 g_overrides = 0;
+static bool g_remoteInput = false;
 
 
 
@@ -255,6 +261,14 @@ static bool loadProgram(void)
 	return makeMmuTable(buf->codeSize);
 }
 
+// The same file as for Luma3DS. Rosalina can change it.
+static bool isRemoteInputOn(void)
+{
+	char text[DSW_OPTIONS_MAX_SIZE + 1] = {0};
+	if(fsQuickRead("sdmc:" DSW_OPTIONS_FILE, text, DSW_OPTIONS_MAX_SIZE) != RES_OK) return false;
+	return (dswParseOptions(text, strlen(text)) & DSW_OPT_REMOTE_INPUT) != 0;
+}
+
 // The ARM9 does this in its main loop, so it can still answer commands.
 static void requestFirmware(void)
 {
@@ -306,6 +320,7 @@ bool gen3WifiInit(const u32 romSize)
 
 	if(readWifiNetworks(g_networks) == 0) ee_puts("Wi-Fi: No saved network.");
 	requestFirmware();
+	g_remoteInput = isRemoteInputOn();
 
 	// Core 1 and its memory are in use.
 	g_oafConfig.colorProfile = 0;
@@ -316,7 +331,6 @@ bool gen3WifiStart(const u16 overrides)
 {
 	if(g_state != STATE_READY) return false;
 
-	g_overrides = overrides;
 	g_pad = GWO_PAD(overrides, 0);
 	__dmb();
 	g_cmd = CMD_RUN;
@@ -325,29 +339,52 @@ bool gen3WifiStart(const u16 overrides)
 	return true;
 }
 
-bool gen3WifiSetInputState(const u16 pressed)
+bool gen3WifiSetInputState(const u32 maps[10], const u32 held)
 {
 	if(g_state != STATE_RUNNING) return false;
 
-	g_pad = GWO_PAD(g_overrides, pressed);
+	g_pad = remoteInputMakePad(maps, held, (g_remoteInput ? g_status->pressed : 0));
 	return true;
+}
+
+bool gen3WifiPowerPressed(void)
+{
+	return g_state == STATE_RUNNING && g_remoteInput && g_status->power != 0;
+}
+
+bool gen3WifiNeedsScreen(void)
+{
+	return g_state == STATE_READY && g_remoteInput;
 }
 
 void gen3WifiShowStatus(void)
 {
-#ifndef NDEBUG
+	static bool done = false;
 	const GwoState *const s = g_status;
-	if(s == NULL || g_state != STATE_RUNNING) return;
+	if(s == NULL || g_state != STATE_RUNNING || done) return;
 
 	static u32 lastConnected = 0, lastFailures = 0, lastStopped = 0;
 	const u32 connected = s->connected, failures = s->failures, stopped = s->stopped;
-	if(connected != lastConnected && connected != 0) ee_printf("Wi-Fi: Connected, %u.%u.%u.%u\n", s->ip[0], s->ip[1], s->ip[2], s->ip[3]);
+#ifdef NDEBUG
+	if(!g_remoteInput) return; // The screen is off.
+
+	// Only until the player had time to read it.
+	static u32 frames = 0;
+	if((lastConnected | lastStopped) != 0 && ++frames >= SHOW_FRAMES)
+	{
+		GFX_setForceBlack(false, true);
+		if(MCU_getSystemModel() != SYS_MODEL_2DS) GFX_powerOffBacklight(GFX_BL_BOT);
+		done = true;
+		return;
+	}
+#endif
+	if(connected != lastConnected && connected != 0)
+		ee_printf("%s: Connected, %u.%u.%u.%u\n", (g_remoteInput ? "Remote input" : "Wi-Fi"), s->ip[0], s->ip[1], s->ip[2], s->ip[3]);
 	if(failures != lastFailures || (stopped != lastStopped && stopped != 0))
 		ee_printf("Wi-Fi: %s, error %08lX step %lu\n", (stopped ? "Stopped" : "Trying again"), s->error, s->errorStep);
 	lastConnected = connected;
 	lastFailures  = failures;
 	lastStopped   = stopped;
-#endif
 }
 
 void gen3WifiStop(void)
