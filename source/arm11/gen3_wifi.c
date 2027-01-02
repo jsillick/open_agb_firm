@@ -41,6 +41,7 @@
 #include "gba_wifi_oaf.h"
 #include "gen3_firmware.h"
 #include "ds_wifi_options.h"
+#include "wifi_address.h"
 
 
 #define L1_ENTRIES      (4096u)
@@ -277,6 +278,14 @@ static bool isRemoteInputOn(void)
 	return (dswParseOptions(text, strlen(text)) & DSW_OPT_REMOTE_INPUT) != 0;
 }
 
+// The address to ask the router for. 0.0.0.0 without the file.
+static void readWantedIp(u8 ip[4])
+{
+	char text[DSW_ADDRESS_MAX_SIZE + 1] = {0};
+	if(fsQuickRead("sdmc:" DSW_ADDRESS_FILE, text, DSW_ADDRESS_MAX_SIZE) != RES_OK) text[0] = '\0';
+	dswParseAddress(text, strlen(text), ip);
+}
+
 // The ARM9 does this in its main loop, so it can still answer commands.
 static void requestFirmware(void)
 {
@@ -309,6 +318,7 @@ bool gen3WifiInit(const u32 romSize)
 	g_host.getTicks = getTicks;
 	g_host.pad = &g_pad;
 	for(u32 i = 0; i < 16; i++) g_host.random[i] = PRNG_GetRand0();
+	readWantedIp(g_host.wantedIp);
 	g_cmd = CMD_WAIT;
 	g_state = STATE_LOADING;
 	__dmb();
